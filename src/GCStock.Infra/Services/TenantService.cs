@@ -15,13 +15,15 @@ public class TenantService(
     IJwtTokenService jwtTokenService,
     IAuditRecorder audit) : ITenantService
 {
-    public async Task<List<CompanySummaryDto>> GetMyCompaniesAsync(CancellationToken ct)
+    public async Task<List<CompanySummaryDto>> GetMyCompaniesAsync(bool includeInactive, CancellationToken ct)
     {
         var currentCompany = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
         if (currentCompany is null) return [];
 
+        // Empresas desativadas só aparecem para o dono, e só quando pedidas (tela de gerenciar empresas).
+        var withInactive = includeInactive && currentUser.IsOwner;
         var companies = await db.Companies
-            .Where(c => c.OwnerId == currentCompany.OwnerId)
+            .Where(c => c.OwnerId == currentCompany.OwnerId && (withInactive || c.Active))
             .OrderByDescending(c => c.CreatedAt)
             .ToListAsync(ct);
 
@@ -41,7 +43,7 @@ public class TenantService(
 
         var target = await db.Companies.FirstOrDefaultAsync(c => c.Id == companyId, ct);
         var current = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
-        if (target is null || current is null || target.OwnerId != current.OwnerId) return null;
+        if (target is null || current is null || target.OwnerId != current.OwnerId || !target.Active) return null;
 
         var admin = await db.Administrators.FirstAsync(a => a.Id == currentUser.AdministratorId, ct);
 
@@ -59,6 +61,66 @@ public class TenantService(
         // Dados cadastrais: o dono ou funcionário com perfil Administrador. Gerente e operador não alteram.
         if (!currentUser.IsOwner && currentUser.Role != "admin") return null;
 
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
+        // Sempre a empresa do token: um administrador só altera a empresa em que está logado.
+        if (company is null) return null;
+
+        return await ApplyCompanyDataAsync(company, request, ct);
+    }
+
+    public async Task<CompanySummaryDto?> UpdateCompanyAsync(Guid companyId, UpdateCompanyRequest request, CancellationToken ct)
+    {
+        var company = await FindOwnedCompanyAsync(companyId, ct);
+        if (company is null) return null;
+
+        return await ApplyCompanyDataAsync(company, request, ct);
+    }
+
+    public async Task<CompanySummaryDto?> DeactivateCompanyAsync(Guid companyId, CancellationToken ct)
+    {
+        var company = await FindOwnedCompanyAsync(companyId, ct);
+        if (company is null) return null;
+        if (!company.Active) return await company.ToDtoAsync(db, ct);
+
+        // O dono precisa continuar tendo onde entrar: a última empresa ativa não pode ser desativada.
+        var otherActive = await db.Companies.AnyAsync(c => c.OwnerId == company.OwnerId && c.Id != company.Id && c.Active, ct);
+        if (!otherActive)
+            throw new InvalidOperationException("Esta é a sua única empresa ativa e não pode ser excluída. Cadastre ou reative outra antes.");
+
+        company.Active = false;
+        await db.SaveChangesAsync(ct);
+        await audit.RecordAsync("excluiu", "Empresa", company.TradeName, "Empresa desativada (os dados ficam guardados)", ct);
+
+        return await company.ToDtoAsync(db, ct);
+    }
+
+    public async Task<CompanySummaryDto?> ReactivateCompanyAsync(Guid companyId, CancellationToken ct)
+    {
+        var company = await FindOwnedCompanyAsync(companyId, ct);
+        if (company is null) return null;
+        if (company.Active) return await company.ToDtoAsync(db, ct);
+
+        company.Active = true;
+        await db.SaveChangesAsync(ct);
+        await audit.RecordAsync("editou", "Empresa", company.TradeName, "Empresa reativada", ct);
+
+        return await company.ToDtoAsync(db, ct);
+    }
+
+    /// <summary>Empresa do mesmo grupo (mesmo dono) da sessão — só para o próprio dono; funcionário nunca acessa.</summary>
+    private async Task<Domain.Entities.Company?> FindOwnedCompanyAsync(Guid companyId, CancellationToken ct)
+    {
+        if (!currentUser.IsOwner) return null;
+
+        var current = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
+        var target = await db.Companies.FirstOrDefaultAsync(c => c.Id == companyId, ct);
+        if (current is null || target is null || target.OwnerId != current.OwnerId) return null;
+        return target;
+    }
+
+    /// <summary>Valida e grava os dados cadastrais (lança ArgumentException quando falta campo obrigatório).</summary>
+    private async Task<CompanySummaryDto> ApplyCompanyDataAsync(Domain.Entities.Company company, UpdateCompanyRequest request, CancellationToken ct)
+    {
         var corporateName = request.CorporateName?.Trim() ?? string.Empty;
         var document = request.Document?.Trim() ?? string.Empty;
         if (corporateName.Length == 0) throw new ArgumentException("Informe a razão social.");
@@ -66,10 +128,6 @@ public class TenantService(
 
         var state = request.State?.Trim().ToUpperInvariant() ?? string.Empty;
         if (state.Length != 2) throw new ArgumentException("Informe a UF com 2 letras.");
-
-        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
-        // Sempre a empresa do token: um administrador só altera a empresa em que está logado.
-        if (company is null) return null;
 
         company.CorporateName = corporateName;
         company.TradeName = string.IsNullOrWhiteSpace(request.TradeName) ? corporateName : request.TradeName.Trim();

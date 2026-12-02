@@ -114,7 +114,7 @@ public class AuthService(
         if (admin is not null && passwordHasher.Verify(request.Password ?? string.Empty, admin.PasswordHash))
         {
             var company = await db.Companies
-                .Where(c => c.OwnerId == admin.Id)
+                .Where(c => c.OwnerId == admin.Id && c.Active)
                 .OrderByDescending(c => c.CreatedAt)
                 .FirstOrDefaultAsync(ct);
 
@@ -129,7 +129,8 @@ public class AuthService(
         var employee = await db.Employees.FirstOrDefaultAsync(e => e.Email.ToLower() == cleanEmail && e.Active, ct);
         if (employee is not null && passwordHasher.Verify(request.Password ?? string.Empty, employee.PasswordHash))
         {
-            var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == employee.CompanyId, ct);
+            // Funcionário de empresa desativada não entra.
+            var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == employee.CompanyId && c.Active, ct);
             if (company is not null)
             {
                 loginAttempts.RegisterSuccess(cleanEmail);
@@ -147,7 +148,8 @@ public class AuthService(
     {
         if (!currentUser.IsAuthenticated) return null;
 
-        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
+        // Empresa desativada encerra a sessão de quem estava nela (o front volta para o login).
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId && c.Active, ct);
         if (company is null) return null;
 
         var companyDto = await company.ToDtoAsync(db, ct);
@@ -160,7 +162,7 @@ public class AuthService(
     {
         if (!currentUser.IsAuthenticated) return null;
 
-        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId, ct);
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == currentUser.CompanyId && c.Active, ct);
         if (company is null) return null;
 
         var (token, _) = jwtTokenService.IssueToken(new JwtIssueRequest(

@@ -8,8 +8,8 @@ public static class TenantEndpoints
     {
         var group = app.MapGroup("/api/v1/tenants").WithTags("Tenants").RequireAuthorization();
 
-        group.MapGet("/my-companies", async (ITenantService service, CancellationToken ct) =>
-            Results.Ok(await service.GetMyCompaniesAsync(ct)));
+        group.MapGet("/my-companies", async (bool? incluirInativas, ITenantService service, CancellationToken ct) =>
+            Results.Ok(await service.GetMyCompaniesAsync(incluirInativas ?? false, ct)));
 
         group.MapPost("/switch", async (SwitchCompanyRequest request, ITenantService service, CancellationToken ct) =>
         {
@@ -33,9 +33,47 @@ public static class TenantEndpoints
             }
         });
 
+        // Gerenciar as empresas do grupo: só o dono (validado no serviço).
+        group.MapPut("/{id:guid}", async (Guid id, UpdateCompanyRequest request, ITenantService service, CancellationToken ct) =>
+        {
+            try
+            {
+                var company = await service.UpdateCompanyAsync(id, request, ct);
+                return company is not null ? Results.Ok(company) : OwnerOnly();
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        });
+
+        // "Excluir" empresa = desativar: os dados ficam guardados e o dono pode reativar.
+        group.MapDelete("/{id:guid}", async (Guid id, ITenantService service, CancellationToken ct) =>
+        {
+            try
+            {
+                var company = await service.DeactivateCompanyAsync(id, ct);
+                return company is not null ? Results.Ok(company) : OwnerOnly();
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Conflict(new { message = ex.Message });
+            }
+        });
+
+        group.MapPost("/{id:guid}/reativar", async (Guid id, ITenantService service, CancellationToken ct) =>
+        {
+            var company = await service.ReactivateCompanyAsync(id, ct);
+            return company is not null ? Results.Ok(company) : OwnerOnly();
+        });
+
         group.MapGet("/filiais", async (ITenantService service, CancellationToken ct) =>
             Results.Ok(await service.GetBranchesAsync(ct)));
     }
+
+    private static IResult OwnerOnly() =>
+        Results.Json(new { message = "Só o dono pode gerenciar as empresas do grupo." }, statusCode: StatusCodes.Status403Forbidden);
 }
 
 public record SwitchCompanyRequest(Guid CompanyId);
+

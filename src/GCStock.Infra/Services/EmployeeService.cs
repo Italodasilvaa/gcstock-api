@@ -79,7 +79,7 @@ public class EmployeeService(GCStockDbContext db, ICurrentUserContext currentUse
 
         var sourceCompany = await db.Companies.FirstOrDefaultAsync(c => c.Id == employee.CompanyId, ct);
         var targetCompany = await db.Companies.FirstOrDefaultAsync(c => c.Id == targetCompanyId, ct);
-        if (sourceCompany is null || targetCompany is null || sourceCompany.OwnerId != targetCompany.OwnerId) return null;
+        if (sourceCompany is null || targetCompany is null || sourceCompany.OwnerId != targetCompany.OwnerId || !targetCompany.Active) return null;
 
         employee.CompanyId = targetCompanyId;
         await db.SaveChangesAsync(ct);
