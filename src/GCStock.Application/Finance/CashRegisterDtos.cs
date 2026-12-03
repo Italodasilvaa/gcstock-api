@@ -5,8 +5,11 @@ public record CashRegisterMovementDto(Guid Id, DateTime CreatedAt, string Create
 /// <summary>Vendas numa forma de pagamento (para conferir Pix e cartão com o extrato).</summary>
 public record PaymentModeTotalDto(string Mode, int Count, decimal Total);
 
-/// <summary>Turno aberto de um caixa, sem valores (qualquer usuário vê se o caixa está aberto e por quem).</summary>
-public record CashSessionBriefDto(Guid SessionId, DateTime OpenedAt, string OpenedBy);
+/// <summary>
+/// Turno aberto de um caixa, sem valores (qualquer usuário vê se o caixa está aberto e por quem). OpenedByMe = foi o
+/// usuário logado que abriu (ele precisa fechar antes de sair do sistema).
+/// </summary>
+public record CashSessionBriefDto(Guid SessionId, DateTime OpenedAt, string OpenedBy, bool OpenedByMe);
 
 /// <summary>Ponto de caixa (gaveta) e o turno aberto nele, se houver.</summary>
 public record CashPointDto(Guid Id, string Name, bool Active, CashSessionBriefDto? OpenSession);
@@ -88,6 +91,11 @@ public interface ICashRegisterService
     Task<CashRegisterDto?> AddMovementAsync(Guid sessionId, CashRegisterMovementRequest request, CancellationToken ct);
     /// <summary>InvalidOperationException se o turno não estiver aberto; ArgumentException para valor inválido.</summary>
     Task<CashRegisterDto?> CloseAsync(Guid sessionId, CloseCashRegisterRequest request, CancellationToken ct);
+    /// <summary>
+    /// Motivo para não vender agora (nenhum caixa aberto, ou vários abertos sem o caixa deste computador escolhido);
+    /// null = pode vender.
+    /// </summary>
+    Task<string?> SaleBlockReasonAsync(CancellationToken ct);
     /// <summary>Fiado pago em dinheiro entra na gaveta do caixa em que o usuário está. Sem caixa aberto, não faz nada.</summary>
     Task RecordClientCashPaymentAsync(string clientName, decimal amount, CancellationToken ct);
 }

@@ -13,11 +13,13 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
 {
     private static readonly CultureInfo PtBr = new("pt-BR");
 
-    public async Task<List<SaleHistoryDto>> GetAllAsync(CancellationToken ct)
+    public async Task<List<SaleHistoryDto>> GetAllAsync(string? soldBy, CancellationToken ct)
     {
-        var sales = await db.SaleRecords
+        var query = db.SaleRecords
             .Include(s => s.Items)
-            .Where(s => s.CompanyId == currentUser.CompanyId)
+            .Where(s => s.CompanyId == currentUser.CompanyId);
+        if (soldBy is not null) query = query.Where(s => s.SoldBy == soldBy);
+        var sales = await query
             .OrderByDescending(s => s.Timestamp)
             .Take(1000)
             .ToListAsync(ct);

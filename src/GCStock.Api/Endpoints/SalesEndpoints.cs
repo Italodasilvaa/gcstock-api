@@ -1,3 +1,4 @@
+using GCStock.Application.Abstractions;
 using GCStock.Application.Access;
 using GCStock.Application.Sales;
 
@@ -9,9 +10,15 @@ public static class SalesEndpoints
     {
         var group = app.MapGroup("/api/v1/vendas").WithTags("Vendas").RequireAuthorization();
 
-        // Histórico de vendas do PDV, com itens, preços e forma de pagamento (inclui as canceladas).
-        group.MapGet("/", async (ISaleService service, CancellationToken ct) =>
-            Results.Ok(await service.GetAllAsync(ct)));
+        // Histórico de vendas do PDV, com itens, preços e forma de pagamento (inclui as canceladas). Cada operador vê só as
+        // vendas que fez; o dono, o perfil Administrador e quem tem "Ver vendas de todos" veem as da empresa inteira.
+        group.MapGet("/", async (ISaleService service, ICurrentUserContext user, IPermissionChecker permissions, CancellationToken ct) =>
+        {
+            var seesAll = user.IsOwner
+                || string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase)
+                || await permissions.HasAsync(Permissions.SalesViewAll, ct);
+            return Results.Ok(await service.GetAllAsync(seesAll ? null : user.UserName, ct));
+        });
 
         // Cancelamento (estorno): devolve o estoque e desfaz o recebível. Exige a permissão "vendas.cancelar".
         group.MapPost("/{saleId:guid}/cancelar", async (Guid saleId, CancelSaleRequest request, ISaleService service, CancellationToken ct) =>
