@@ -12,6 +12,7 @@ public class ClientService(GCStockDbContext db, ICurrentUserContext currentUser,
 {
     // Horário de Brasília (UTC-3): o dia da compra é o dia local.
     private static readonly TimeSpan BrazilOffset = TimeSpan.FromHours(-3);
+    private static readonly System.Globalization.CultureInfo PtBr = new("pt-BR");
 
     public async Task<List<ClientDto>> GetAllAsync(CancellationToken ct)
     {
@@ -74,7 +75,102 @@ public class ClientService(GCStockDbContext db, ICurrentUserContext currentUser,
             .Take(5)
             .ToList();
 
-        return new ClientHistoryDto(ToDto(client, stats.GetValueOrDefault(id)), purchases, Top(false), Top(true));
+        // Pagamentos recebidos: títulos do cliente já baixados, juntando os do mesmo dia e da mesma forma.
+        var payments = (await db.AccountsReceivables
+                .Where(r => r.CompanyId == currentUser.CompanyId && r.ClientId == id && r.Status == "recebido")
+                .Select(r => new { r.ReceivedDate, r.DueDate, r.PaymentModeDesc, r.GrossAmount })
+                .ToListAsync(ct))
+            .GroupBy(r => (Date: r.ReceivedDate ?? r.DueDate, Method: PaymentMethodLabel(r.PaymentModeDesc)))
+            .Select(g => new ClientPaymentDto(g.Key.Date, g.Sum(x => x.GrossAmount), g.Key.Method))
+            .OrderByDescending(p => p.Date)
+            .ToList();
+
+        return new ClientHistoryDto(ToDto(client, stats.GetValueOrDefault(id)), purchases, Top(false), Top(true), payments);
+    }
+
+    private const string PaymentPrefix = "Pagamento do cliente";
+
+    /// <summary>Forma do pagamento para exibir: o que foi informado no pagamento avulso, ou "Baixa no financeiro".</summary>
+    private static string PaymentMethodLabel(string paymentModeDesc)
+    {
+        if (!paymentModeDesc.StartsWith(PaymentPrefix, StringComparison.Ordinal)) return "Baixa no financeiro";
+        var method = paymentModeDesc[PaymentPrefix.Length..].TrimStart(' ', '•').Trim();
+        return method.Length > 0 ? method : "Não informada";
+    }
+
+    public async Task<ClientPaymentResultDto?> RegisterPaymentAsync(Guid id, RegisterClientPaymentRequest request, CancellationToken ct)
+    {
+        var client = await db.Clients.FirstOrDefaultAsync(c => c.Id == id && c.CompanyId == currentUser.CompanyId, ct);
+        if (client is null) return null;
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow + BrazilOffset);
+        var paymentDate = request.PaymentDate ?? today;
+        if (paymentDate > today) throw new ArgumentException("A data do pagamento não pode ser no futuro.");
+
+        var method = request.Method?.Trim() ?? string.Empty;
+        if (method.Length > 60) method = method[..60];
+        var description = method.Length > 0 ? $"{PaymentPrefix} • {method}" : PaymentPrefix;
+
+        // Dívida = títulos do cliente ainda não recebidos, do vencimento mais antigo para o mais novo.
+        var open = await db.AccountsReceivables
+            .Where(r => r.CompanyId == currentUser.CompanyId && r.ClientId == id && r.Status != "recebido")
+            .OrderBy(r => r.DueDate).ThenBy(r => r.InstallmentNumber)
+            .ToListAsync(ct);
+
+        var allocations = DebtPayment.Allocate(open.Select(r => new DebtPayment.OpenTitle(r.Id, r.GrossAmount)).ToList(), request.Amount);
+
+        foreach (var allocation in allocations)
+        {
+            var title = open.First(r => r.Id == allocation.Id);
+            if (allocation.FullySettled)
+            {
+                title.Status = "recebido";
+                title.DueLabel = "Recebido / Conciliado";
+                title.ReceivedDate = paymentDate;
+                title.PaymentModeDesc = description;
+                continue;
+            }
+
+            // Pagou só parte da parcela: a parte paga vira um título recebido (entra no caixa na data do pagamento)
+            // e o título original fica com o que falta, no mesmo vencimento.
+            var feeCut = title.GrossAmount > 0
+                ? Math.Round(title.FeeRetention * allocation.Amount / title.GrossAmount, 2, MidpointRounding.AwayFromZero)
+                : 0m;
+            db.AccountsReceivables.Add(new AccountsReceivable
+            {
+                CompanyId = title.CompanyId,
+                ClientId = title.ClientId,
+                SaleId = title.SaleId,
+                ClientOrOrigin = title.ClientOrOrigin,
+                SubCategory = title.SubCategory,
+                Reference = title.Reference,
+                DueDate = title.DueDate,
+                DueLabel = "Recebido / Conciliado",
+                GrossAmount = allocation.Amount,
+                FeeRetention = feeCut,
+                NetAmount = allocation.Amount - feeCut,
+                Status = "recebido",
+                Type = title.Type,
+                PaymentModeDesc = description,
+                ReceivedDate = paymentDate,
+                InstallmentNumber = title.InstallmentNumber,
+                InstallmentCount = title.InstallmentCount,
+            });
+            title.GrossAmount -= allocation.Amount;
+            title.FeeRetention -= feeCut;
+            title.NetAmount = title.GrossAmount - title.FeeRetention;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var applied = allocations.Sum(a => a.Amount);
+        await audit.RecordAsync(
+            "recebeu", "Cliente", client.Name,
+            $"Pagamento de {applied.ToString("C", PtBr)} em {paymentDate:dd/MM/yyyy}" + (method.Length > 0 ? $" ({method})" : ""), ct);
+
+        var stats = await BuildStatsAsync([id], ct);
+        var dto = ToDto(client, stats.GetValueOrDefault(id));
+        return new ClientPaymentResultDto(applied, dto.OpenBalance, allocations.Count(a => a.FullySettled), dto);
     }
 
     public async Task<bool> DeleteAsync(Guid id, CancellationToken ct)

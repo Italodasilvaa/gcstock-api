@@ -46,6 +46,12 @@ public interface IClientService
 
     /// <summary>Histórico completo do cliente: todas as compras (qualquer pagamento), indicadores e o que mais compra. Nulo se não existir.</summary>
     Task<ClientHistoryDto?> GetHistoryAsync(Guid id, CancellationToken ct);
+
+    /// <summary>
+    /// Registra um pagamento do cliente: o valor abate a dívida a partir da parcela que vence primeiro, com a data informada
+    /// (é a data que entra no caixa). Nulo se o cliente não existir; ArgumentException para valor/data inválidos.
+    /// </summary>
+    Task<ClientPaymentResultDto?> RegisterPaymentAsync(Guid id, RegisterClientPaymentRequest request, CancellationToken ct);
     /// <summary>Apaga o cliente; recusa (InvalidOperationException) se houver conta a receber em aberto dele.</summary>
     Task<bool> DeleteAsync(Guid id, CancellationToken ct);
 }
@@ -71,4 +77,13 @@ public record ClientHistoryDto(
     ClientDto Client,
     List<ClientPurchaseDto> Purchases,
     List<ClientTopItemDto> TopProducts,
-    List<ClientTopItemDto> TopKits);
+    List<ClientTopItemDto> TopKits,
+    List<ClientPaymentDto>? Payments = null);
+
+/// <summary>Pagamento recebido do cliente (títulos baixados no mesmo dia e na mesma forma ficam juntos).</summary>
+public record ClientPaymentDto(DateOnly Date, decimal Amount, string Method);
+
+/// <summary>Pagamento avulso: valor (abate a dívida), data em que o dinheiro entrou e forma (opcional, ex.: "Pix").</summary>
+public record RegisterClientPaymentRequest(decimal Amount, DateOnly? PaymentDate, string? Method);
+
+public record ClientPaymentResultDto(decimal AmountApplied, decimal RemainingDebt, int SettledTitles, ClientDto Client);

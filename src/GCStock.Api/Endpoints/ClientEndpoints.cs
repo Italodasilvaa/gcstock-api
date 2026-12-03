@@ -19,6 +19,20 @@ public static class ClientEndpoints
             return history is not null ? Results.Ok(history) : Results.NotFound();
         });
 
+        // Pagamento do cliente: abate a dívida (vendas a prazo) a partir da parcela mais antiga, na data informada.
+        group.MapPost("/{id:guid}/pagamentos", async (Guid id, RegisterClientPaymentRequest request, IClientService service, CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await service.RegisterPaymentAsync(id, request, ct);
+                return result is not null ? Results.Ok(result) : Results.NotFound();
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+        }).RequireAuthorization(Permissions.ReceivablesSettle);
+
         group.MapPost("/", async (SaveClientRequest request, IClientService service, CancellationToken ct) =>
         {
             try
