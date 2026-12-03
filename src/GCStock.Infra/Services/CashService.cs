@@ -7,8 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GCStock.Infra.Services;
 
-public class CashService(
-    GCStockDbContext db, ICurrentUserContext currentUser, IAuditRecorder audit, IFinancialSummaryService financial) : ICashService
+public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, IAuditRecorder audit) : ICashService
 {
     // Horário de Brasília (UTC-3): o dia da venda é o dia local.
     private static readonly TimeSpan BrazilOffset = TimeSpan.FromHours(-3);
@@ -102,7 +101,8 @@ public class CashService(
         var since = movements.Count > 0 ? movements.Min(m => m.Date) : today;
         if (firstSale is { } fs && DateOnly.FromDateTime(fs + BrazilOffset) < since) since = DateOnly.FromDateTime(fs + BrazilOffset);
         if (since > today) since = today;
-        var result = await financial.GetAsync(since, today, ct);
+        // Mesmo cálculo da tela Resultado, do primeiro movimento até hoje.
+        var result = await new FinancialSummaryService(db, currentUser).GetAsync(since, today, ct);
 
         var contributions = movements.Where(m => m.Kind == "aporte").Sum(m => m.Amount);
         var cash = movements.Where(m => m.Date <= today).Sum(m => m.Amount);
