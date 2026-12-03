@@ -309,10 +309,11 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         if (amount <= 0) throw new ArgumentException("Informe o valor devolvido pelo fornecedor.");
 
         var alreadyRefunded = existing.Refunds.Sum(r => r.Amount);
-        if (alreadyRefunded + amount > existing.TotalAmount + 0.005m)
+        var paidTotal = existing.TotalAmount + existing.ShippingCost;
+        if (alreadyRefunded + amount > paidTotal + 0.005m)
         {
             throw new ArgumentException(
-                $"O valor passa do que foi pago: já foram devolvidos {alreadyRefunded:C} de {existing.TotalAmount:C}.");
+                $"O valor passa do que foi pago: já foram devolvidos {alreadyRefunded:C} de {paidTotal:C}.");
         }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
@@ -537,10 +538,12 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
     {
         var nfeLabel = string.IsNullOrEmpty(purchase.NfeNumber) ? purchase.OrderCode : $"NF-e {purchase.NfeNumber}";
         payable.Supplier = purchase.SupplierName;
-        payable.Description = $"Entrada {nfeLabel} ({purchase.ItemsCount} {(purchase.ItemsCount == 1 ? "item" : "itens")})";
+        payable.Description = $"Entrada {nfeLabel} ({purchase.ItemsCount} {(purchase.ItemsCount == 1 ? "item" : "itens")})"
+            + (purchase.ShippingCost > 0 ? " + frete" : "");
         payable.NfeReference = purchase.NfeNumber;
         payable.IssueDate = purchase.EntryDate;
-        payable.Amount = purchase.TotalAmount;
+        // O frete faz parte do valor da compra (o custo dos produtos continua só com os itens).
+        payable.Amount = purchase.TotalAmount + purchase.ShippingCost;
         payable.PaymentMethod = purchase.PaymentCondition;
 
         if (payable.Status == "pago") return;
@@ -760,7 +763,7 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         var refunded = p.Refunds.Sum(r => r.Amount);
         // Devolução só existe para compra paga e cancelada; enquanto não houver devolução registrada, fica pendente.
         var refundStatus = p.IsDeleted && p.PaymentStatus == "pago"
-            ? refunded <= 0 ? "pendente" : refunded + 0.005m < p.TotalAmount ? "parcial" : "devolvido"
+            ? refunded <= 0 ? "pendente" : refunded + 0.005m < p.TotalAmount + p.ShippingCost ? "parcial" : "devolvido"
             : "nao_aplicavel";
 
         return new PurchaseEntryDto(
@@ -771,6 +774,7 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
                 i.Name, i.Code, i.Quantity, i.Unit, i.UnitCost, i.Subtotal, i.ExpiryDate, i.LotNumber, i.IsPerishable, i.Id, i.ProductId)).ToList(),
             p.IsDeleted, p.CancelledAt, p.CancelledBy, p.CancelReason, refundStatus, refunded,
             p.Refunds.OrderBy(r => r.Date).ThenBy(r => r.CreatedAt)
-                .Select(r => new PurchaseRefundDto(r.Id, r.Amount, r.Date, r.Notes, r.CreatedBy, r.CreatedAt)).ToList());
+                .Select(r => new PurchaseRefundDto(r.Id, r.Amount, r.Date, r.Notes, r.CreatedBy, r.CreatedAt)).ToList(),
+            p.TotalAmount + p.ShippingCost);
     }
 }
