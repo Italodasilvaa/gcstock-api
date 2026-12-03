@@ -137,6 +137,17 @@ public static class FinanceEndpoints
             return Results.Ok(await service.GetAsync(from, to, ct));
         });
 
+        // Dinheiro mês a mês de um ano (entrou, saiu para estoque, investimentos e despesas). Padrão: ano atual.
+        group.MapGet("/caixa/mensal", async (int? ano, ICashService service, CancellationToken ct) =>
+        {
+            var year = ano ?? DateTime.UtcNow.AddHours(-3).Year;
+            return Results.Ok(await service.GetMonthlyAsync(year, ct));
+        });
+
+        // Para onde foi o capital aplicado na loja (foto de hoje).
+        group.MapGet("/caixa/capital", async (ICashService service, CancellationToken ct) =>
+            Results.Ok(await service.GetCapitalOverviewAsync(ct)));
+
         group.MapGet("/aportes", async (ICashService service, CancellationToken ct) =>
             Results.Ok(await service.GetContributionsAsync(ct)));
 
