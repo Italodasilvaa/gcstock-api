@@ -421,6 +421,133 @@ namespace GCStock.Infra.Database.Migrations
                     b.ToTable("CardSettlements");
                 });
 
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegister", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompanyId");
+
+                    b.ToTable("CashRegisters");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegisterMovement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.ToTable("CashRegisterMovements");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegisterSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CashRegisterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ClosedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ClosedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("CountedAmount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("ExpectedAmount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OpenedBy")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("OpenedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("OpeningAmount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CashRegisterId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_CashRegisterSessions_OneOpenPerRegister")
+                        .HasFilter("\"Status\" = 'aberto'");
+
+                    b.HasIndex("CompanyId", "OpenedAt");
+
+                    b.ToTable("CashRegisterSessions");
+                });
+
             modelBuilder.Entity("GCStock.Domain.Entities.Client", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1232,6 +1359,9 @@ namespace GCStock.Infra.Database.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CancelCashRegisterSessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("CancelReason")
                         .HasColumnType("text");
 
@@ -1243,6 +1373,9 @@ namespace GCStock.Infra.Database.Migrations
 
                     b.Property<string>("CardFlag")
                         .HasColumnType("text");
+
+                    b.Property<Guid?>("CashRegisterSessionId")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid?>("ClientId")
                         .HasColumnType("uuid");
@@ -1292,6 +1425,10 @@ namespace GCStock.Infra.Database.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CancelCashRegisterSessionId");
+
+                    b.HasIndex("CashRegisterSessionId");
+
                     b.HasIndex("CompanyId");
 
                     b.HasIndex("SaleId");
@@ -1313,6 +1450,9 @@ namespace GCStock.Infra.Database.Migrations
 
                     b.Property<decimal>("CashRefundAmount")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid?>("CashRegisterSessionId")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("CompanyId")
                         .HasColumnType("uuid");
@@ -1351,6 +1491,8 @@ namespace GCStock.Infra.Database.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CashRegisterSessionId");
 
                     b.HasIndex("SaleRecordId");
 
@@ -1691,6 +1833,47 @@ namespace GCStock.Infra.Database.Migrations
                     b.Navigation("Company");
                 });
 
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegister", b =>
+                {
+                    b.HasOne("GCStock.Domain.Entities.Company", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Company");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegisterMovement", b =>
+                {
+                    b.HasOne("GCStock.Domain.Entities.CashRegisterSession", "Session")
+                        .WithMany("Movements")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegisterSession", b =>
+                {
+                    b.HasOne("GCStock.Domain.Entities.CashRegister", "CashRegister")
+                        .WithMany("Sessions")
+                        .HasForeignKey("CashRegisterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("GCStock.Domain.Entities.Company", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CashRegister");
+
+                    b.Navigation("Company");
+                });
+
             modelBuilder.Entity("GCStock.Domain.Entities.Client", b =>
                 {
                     b.HasOne("GCStock.Domain.Entities.Company", "Company")
@@ -1914,6 +2097,16 @@ namespace GCStock.Infra.Database.Migrations
             modelBuilder.Entity("GCStock.Domain.Entities.Administrator", b =>
                 {
                     b.Navigation("Companies");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegister", b =>
+                {
+                    b.Navigation("Sessions");
+                });
+
+            modelBuilder.Entity("GCStock.Domain.Entities.CashRegisterSession", b =>
+                {
+                    b.Navigation("Movements");
                 });
 
             modelBuilder.Entity("GCStock.Domain.Entities.Kit", b =>

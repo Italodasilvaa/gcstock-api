@@ -71,6 +71,7 @@ public static class InfraServiceCollectionExtensions
         services.AddScoped<IFinancialSummaryService, FinancialSummaryService>();
         services.AddScoped<IDashboardService, DashboardService>();
         services.AddScoped<ICashService, CashService>();
+        services.AddScoped<ICashRegisterService, CashRegisterService>();
         services.AddScoped<IStockLossService, StockLossService>();
         services.AddScoped<IClientService, ClientService>();
 

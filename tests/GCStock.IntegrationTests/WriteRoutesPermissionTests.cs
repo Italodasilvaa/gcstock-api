@@ -79,7 +79,10 @@ public class WriteRoutesPermissionTests(WebApplicationFactory<Program> factory)
             .Select(a => a.Policy)
             .ToHashSet();
 
-        var orphans = Permissions.AllKeys.Where(key => !used.Contains(key) && !ServiceEnforced.Contains(key)).ToList();
+        // Acesso a telas vale no menu e nas rotas do front, não em rotas da API.
+        var orphans = Permissions.AllKeys
+            .Where(key => !used.Contains(key) && !ServiceEnforced.Contains(key) && !Permissions.ScreenAccess.Contains(key))
+            .ToList();
         Assert.True(orphans.Count == 0, "Permissões do catálogo sem nenhuma rota: " + string.Join(", ", orphans));
     }
 
