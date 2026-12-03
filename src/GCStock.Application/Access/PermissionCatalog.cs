@@ -60,6 +60,8 @@ public static class Permissions
     public const string SalesCancel = "vendas.cancelar";
     /// <summary>Vender a prazo acima do limite de crédito do cliente (validado no PosService, não por rota).</summary>
     public const string SalesExceedCredit = "vendas.exceder-limite";
+    /// <summary>Ver no histórico as vendas de todos (sem ela, só as próprias; validado no endpoint, não por rota).</summary>
+    public const string SalesViewAll = "vendas.ver-todas";
 
     // Caixa do dia
     /// <summary>Abrir e fechar caixa, sangria e reforço. Ver os valores de todos os caixas é só do administrador.</summary>
@@ -127,6 +129,7 @@ public static class Permissions
         new(SalesHistoryView, "Ver histórico de vendas", "Acessar o histórico de vendas (só consulta; cancelar exige a permissão abaixo).", "Vendas (PDV)"),
         new(SalesCancel, "Cancelar vendas", "Cancelar (estornar) vendas já finalizadas e registrar devolução parcial de itens: devolve o estoque apto e ajusta o financeiro.", "Vendas (PDV)"),
         new(SalesEditPrice, "Alterar preço na venda", "Mudar o preço de um item no carrinho do PDV, vendendo por valor diferente do cadastro.", "Vendas (PDV)"),
+        new(SalesViewAll, "Ver vendas de todos", "No histórico de vendas, ver as vendas de todos os operadores. Sem esta permissão, cada um vê só as vendas que fez.", "Vendas (PDV)"),
         new(SalesExceedCredit, "Exceder limite de crédito", "Autorizar uma venda a prazo que faz o saldo em aberto do cliente passar do limite de crédito dele. A exceção fica registrada.", "Vendas (PDV)"),
 
         new(CashRegisterOperate, "Abrir e fechar caixa", "Abrir o caixa com o troco, fazer sangria e reforço e fechar contando o dinheiro da gaveta. Ao entrar no sistema com todos os caixas fechados, abre direto a tela do caixa.", "Caixa do dia"),

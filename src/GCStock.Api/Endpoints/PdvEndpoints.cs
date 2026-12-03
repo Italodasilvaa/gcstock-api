@@ -1,4 +1,5 @@
 using GCStock.Application.Access;
+using GCStock.Application.Finance;
 using GCStock.Application.Pdv;
 
 namespace GCStock.Api.Endpoints;
@@ -9,8 +10,13 @@ public static class PdvEndpoints
     {
         var group = app.MapGroup("/api/v1/pdv").WithTags("PDV").RequireAuthorization();
 
-        group.MapPost("/finalizar-venda", async (FinalizeSaleRequest request, IPosService service, CancellationToken ct) =>
+        group.MapPost("/finalizar-venda", async (
+            FinalizeSaleRequest request, IPosService service, ICashRegisterService cashRegister, CancellationToken ct) =>
         {
+            // Só vende com um caixa aberto (ex.: o caixa foi fechado em outro computador e esta tela ainda não sabia).
+            if (await cashRegister.SaleBlockReasonAsync(ct) is { } blocked)
+                return Results.Conflict(new { message = blocked, code = "caixa_fechado" });
+
             try
             {
                 return Results.Ok(await service.FinalizeSaleAsync(request, ct));
