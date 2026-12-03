@@ -238,6 +238,7 @@ Cada funcionário recebe permissões granulares de **criar, editar e excluir** e
 | Kits de churrasco | `kits.criar`, `kits.editar`, `kits.excluir` |
 | Compras | `compras.criar` (lançar entrada), `compras.editar` (editar pedidos, inclusive pagos) |
 | Vendas (PDV) | `vendas.criar` (finalizar venda), `vendas.alterar-preco` (vender com preço diferente do cadastro; validado no `PosService`), `vendas.cancelar` (cancelar/estornar venda) |
+| Caixa do dia | `caixa.operar` (abrir e fechar caixa, sangria e reforço; ver os valores de todos os caixas e cadastrar caixas é só do administrador: dono ou perfil admin) |
 | Clientes | `clientes.criar`, `clientes.editar` |
 | Funcionários | `funcionarios.criar`, `funcionarios.editar`, `funcionarios.excluir` |
 | Contas a pagar | `contas-pagar.criar`, `contas-pagar.baixar` |

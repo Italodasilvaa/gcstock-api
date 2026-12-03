@@ -48,6 +48,11 @@ public class SaleRecord
     public string? CanceledBy { get; set; }
     public string? CancelReason { get; set; }
 
+    /// <summary>Caixa do dia (do operador) aberto quando a venda foi feita; null se ninguém estava com caixa aberto.</summary>
+    public Guid? CashRegisterSessionId { get; set; }
+    /// <summary>Caixa do dia de quem cancelou: o dinheiro de uma venda em dinheiro cancelada sai dessa gaveta.</summary>
+    public Guid? CancelCashRegisterSessionId { get; set; }
+
     public List<SaleItem> Items { get; set; } = [];
 }
 

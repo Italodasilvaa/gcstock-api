@@ -28,5 +28,7 @@ public class HttpCurrentUserContext(IHttpContextAccessor accessor) : ICurrentUse
 
     public bool IsOwner => AdministratorId.HasValue;
 
+    public Guid? CashRegisterId => ParseGuid(accessor.HttpContext?.Request.Headers["X-Caixa-Id"].FirstOrDefault());
+
     private static Guid? ParseGuid(string? value) => Guid.TryParse(value, out var id) ? id : null;
 }

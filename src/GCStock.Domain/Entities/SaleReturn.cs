@@ -27,6 +27,9 @@ public class SaleReturn
     /// <summary>Parte que efetivamente sai do caixa (o dinheiro já tinha sido recebido): valor devolvido menos o abatido.</summary>
     public decimal CashRefundAmount { get; set; }
 
+    /// <summary>Caixa do dia de quem fez a devolução: o dinheiro devolvido sai dessa gaveta.</summary>
+    public Guid? CashRegisterSessionId { get; set; }
+
     /// <summary>Receita líquida (depois de desconto e taxa) que deixa de existir na DRE por causa da devolução.</summary>
     public decimal NetRevenueReturned { get; set; }
 

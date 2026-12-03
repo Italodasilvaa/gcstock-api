@@ -195,6 +195,7 @@ app.MapPdvEndpoints();
 app.MapSalesEndpoints();
 app.MapLossEndpoints();
 app.MapClientEndpoints();
+app.MapCashRegisterEndpoints();
 app.MapDashboardEndpoints();
 app.MapAuditEndpoints();
 app.MapFileEndpoints();

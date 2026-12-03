@@ -1,5 +1,7 @@
 using GCStock.Application.Access;
 using GCStock.Application.Clients;
+using GCStock.Application.Finance;
+using GCStock.Domain.Services;
 
 namespace GCStock.Api.Endpoints;
 
@@ -20,12 +22,18 @@ public static class ClientEndpoints
         });
 
         // Pagamento do cliente: abate a dívida (vendas a prazo) a partir da parcela mais antiga, na data informada.
-        group.MapPost("/{id:guid}/pagamentos", async (Guid id, RegisterClientPaymentRequest request, IClientService service, CancellationToken ct) =>
+        group.MapPost("/{id:guid}/pagamentos", async (
+            Guid id, RegisterClientPaymentRequest request, IClientService service, ICashRegisterService cashRegister, CancellationToken ct) =>
         {
             try
             {
                 var result = await service.RegisterPaymentAsync(id, request, ct);
-                return result is not null ? Results.Ok(result) : Results.NotFound();
+                if (result is null) return Results.NotFound();
+                // Pago hoje em dinheiro: o dinheiro entra na gaveta do caixa do dia (se estiver aberto).
+                var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
+                if (CashDrawer.IsCash(request.Method) && (request.PaymentDate ?? today) == today)
+                    await cashRegister.RecordClientCashPaymentAsync(result.Client.Name, result.AmountApplied, ct);
+                return Results.Ok(result);
             }
             catch (ArgumentException ex)
             {
