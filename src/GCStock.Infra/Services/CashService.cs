@@ -7,7 +7,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GCStock.Infra.Services;
 
-public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, IAuditRecorder audit) : ICashService
+public class CashService(
+    GCStockDbContext db, ICurrentUserContext currentUser, IAuditRecorder audit, IFinancialSummaryService financial) : ICashService
 {
     // Horário de Brasília (UTC-3): o dia da venda é o dia local.
     private static readonly TimeSpan BrazilOffset = TimeSpan.FromHours(-3);
@@ -16,12 +17,118 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
 
     private static DateOnly Today() => DateOnly.FromDateTime(DateTime.UtcNow + BrazilOffset);
 
+    /// <summary>Equipamentos e investimentos na loja: saem do caixa, mas não são despesa do dia a dia.</summary>
+    private static bool IsInvestment(string category) => category is "equipamento" or "investimento";
+
+    private static readonly string[] InKinds = ["aporte", "venda", "recebimento", "devolucao_compra"];
+
     public async Task<CashSummaryDto> GetAsync(DateOnly from, DateOnly to, CancellationToken ct)
     {
         if (to < from) (from, to) = (to, from);
         var companyId = currentUser.CompanyId;
         var today = Today();
 
+        var (movements, payables) = await LoadMovementsAsync(companyId, ct);
+
+        decimal Sum(Func<CashMovementDto, bool> filter) => movements.Where(filter).Sum(m => m.Amount);
+        bool InPeriod(CashMovementDto m) => m.Date >= from && m.Date <= to;
+
+        var openingBalance = Sum(m => m.Date < from);
+        var contributionsIn = Sum(m => InPeriod(m) && m.Kind == "aporte");
+        var salesIn = Sum(m => InPeriod(m) && m.Kind == "venda");
+        var receivedIn = Sum(m => InPeriod(m) && m.Kind == "recebimento");
+        var supplierRefundsIn = Sum(m => InPeriod(m) && m.Kind == "devolucao_compra");
+        var customerRefundsOut = -Sum(m => InPeriod(m) && m.Kind == "devolucao_venda");
+        var purchasesOut = -Sum(m => InPeriod(m) && m.Kind == "compra");
+        var equipmentOut = -Sum(m => InPeriod(m) && m.Kind == "equipamento");
+        var expensesOut = -Sum(m => InPeriod(m) && m.Kind == "despesa");
+
+        var toReceive = await db.AccountsReceivables
+            .Where(r => r.CompanyId == companyId && r.Status != "recebido")
+            .SumAsync(r => (decimal?)r.NetAmount, ct) ?? 0m;
+        var open = payables.Where(p => p.Status != "pago").ToList();
+        var stockValue = await StockValueAsync(companyId, ct);
+        var payroll = await db.Employees
+            .Where(e => e.CompanyId == companyId && e.Active)
+            .SumAsync(e => (decimal?)e.Salary, ct) ?? 0m;
+
+        return new CashSummaryDto(
+            from, to,
+            openingBalance,
+            contributionsIn, salesIn, receivedIn, contributionsIn + salesIn + receivedIn + supplierRefundsIn,
+            purchasesOut, equipmentOut, expensesOut, purchasesOut + equipmentOut + expensesOut + customerRefundsOut,
+            openingBalance + contributionsIn + salesIn + receivedIn + supplierRefundsIn - purchasesOut - equipmentOut - expensesOut - customerRefundsOut,
+            Sum(m => m.Date <= today),
+            toReceive,
+            open.Sum(p => p.Amount),
+            open.Where(p => p.Status == "vencido" || p.DueDate < today).Sum(p => p.Amount),
+            open.Where(p => p.Category == "compras").Sum(p => p.Amount),
+            stockValue,
+            payroll,
+            [.. movements.Where(InPeriod).OrderByDescending(m => m.Date).ThenBy(m => m.Kind)]);
+    }
+
+    public async Task<List<MonthlyCashDto>> GetMonthlyAsync(int year, CancellationToken ct)
+    {
+        var (movements, _) = await LoadMovementsAsync(currentUser.CompanyId, ct);
+        var balance = movements.Where(m => m.Date.Year < year).Sum(m => m.Amount);
+
+        var months = new List<MonthlyCashDto>();
+        for (var month = 1; month <= 12; month++)
+        {
+            var inMonth = movements.Where(m => m.Date.Year == year && m.Date.Month == month).ToList();
+            decimal Out(params string[] kinds) => -inMonth.Where(m => kinds.Contains(m.Kind)).Sum(m => m.Amount);
+
+            var moneyIn = inMonth.Where(m => InKinds.Contains(m.Kind)).Sum(m => m.Amount);
+            var stockOut = Out("compra");
+            var investmentOut = Out("equipamento");
+            var expensesOut = Out("despesa", "devolucao_venda");
+            var monthBalance = moneyIn - stockOut - investmentOut - expensesOut;
+            balance += monthBalance;
+            months.Add(new MonthlyCashDto(month, moneyIn, stockOut, investmentOut, expensesOut, monthBalance, balance));
+        }
+        return months;
+    }
+
+    public async Task<CapitalOverviewDto> GetCapitalOverviewAsync(CancellationToken ct)
+    {
+        var companyId = currentUser.CompanyId;
+        var today = Today();
+        var (movements, payables) = await LoadMovementsAsync(companyId, ct);
+
+        // Desde o primeiro movimento da empresa (vendas a prazo contam pela venda, então olha também as vendas).
+        var firstSale = await db.SaleRecords.Where(s => s.CompanyId == companyId)
+            .MinAsync(s => (DateTime?)s.Timestamp, ct);
+        var since = movements.Count > 0 ? movements.Min(m => m.Date) : today;
+        if (firstSale is { } fs && DateOnly.FromDateTime(fs + BrazilOffset) < since) since = DateOnly.FromDateTime(fs + BrazilOffset);
+        if (since > today) since = today;
+        var result = await financial.GetAsync(since, today, ct);
+
+        var contributions = movements.Where(m => m.Kind == "aporte").Sum(m => m.Amount);
+        var cash = movements.Where(m => m.Date <= today).Sum(m => m.Amount);
+        var toReceive = await db.AccountsReceivables
+            .Where(r => r.CompanyId == companyId && r.Status != "recebido")
+            .SumAsync(r => (decimal?)r.NetAmount, ct) ?? 0m;
+        // Compras a prazo já saíram do caixa na entrada: não descontar de novo.
+        var toPay = payables.Where(p => p.Status != "pago" && p.Category != "compras").Sum(p => p.Amount);
+        // Tudo o que foi lançado como investimento na loja (pago ou não), pelo valor de compra.
+        var investments = payables.Where(p => IsInvestment(p.Category)).Sum(p => p.Amount);
+
+        return new CapitalOverviewDto(
+            since, cash, toReceive, toPay, contributions,
+            result.PurchasesTotal, result.NetRevenue, result.CostOfGoodsSold, result.GrossProfit, result.StockValue,
+            result.GrossProfit - result.NetResult, result.NetResult,
+            investments);
+    }
+
+    private async Task<decimal> StockValueAsync(Guid companyId, CancellationToken ct) =>
+        await db.Products
+            .Where(p => p.CompanyId == companyId && p.Stock > 0)
+            .SumAsync(p => (decimal?)(p.Stock * p.CostPrice), ct) ?? 0m;
+
+    /// <summary>Todas as movimentações de caixa da empresa (sem filtro de data) e as contas a pagar.</summary>
+    private async Task<(List<CashMovementDto> Movements, List<AccountsPayable> Payables)> LoadMovementsAsync(Guid companyId, CancellationToken ct)
+    {
         var movements = new List<CashMovementDto>();
 
         // Entradas: aportes
@@ -81,53 +188,16 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
         movements.AddRange(saleReturns.Select(r =>
             new CashMovementDto(r.Date, "devolucao_venda", $"Devolução ao cliente (Venda {r.ReceiptNumber})", -r.CashRefundAmount)));
 
-        // Saídas: equipamentos e despesas quando pagos (as compras já saíram acima, na entrada)
+        // Saídas: investimentos na loja e despesas quando pagos (as compras já saíram acima, na entrada)
         var payables = await db.AccountsPayables.Where(p => p.CompanyId == companyId).ToListAsync(ct);
         movements.AddRange(payables.Where(p => p.Status == "pago" && p.Category != "compras").Select(p =>
             new CashMovementDto(
                 p.PaidDate ?? p.IssueDate,
-                p.Category == "equipamento" ? "equipamento" : "despesa",
+                IsInvestment(p.Category) ? "equipamento" : "despesa",
                 string.IsNullOrWhiteSpace(p.Supplier) ? p.Description : $"{p.Description} ({p.Supplier})",
                 -p.Amount)));
 
-        decimal Sum(Func<CashMovementDto, bool> filter) => movements.Where(filter).Sum(m => m.Amount);
-        bool InPeriod(CashMovementDto m) => m.Date >= from && m.Date <= to;
-
-        var openingBalance = Sum(m => m.Date < from);
-        var contributionsIn = Sum(m => InPeriod(m) && m.Kind == "aporte");
-        var salesIn = Sum(m => InPeriod(m) && m.Kind == "venda");
-        var receivedIn = Sum(m => InPeriod(m) && m.Kind == "recebimento");
-        var supplierRefundsIn = Sum(m => InPeriod(m) && m.Kind == "devolucao_compra");
-        var customerRefundsOut = -Sum(m => InPeriod(m) && m.Kind == "devolucao_venda");
-        var purchasesOut = -Sum(m => InPeriod(m) && m.Kind == "compra");
-        var equipmentOut = -Sum(m => InPeriod(m) && m.Kind == "equipamento");
-        var expensesOut = -Sum(m => InPeriod(m) && m.Kind == "despesa");
-
-        var toReceive = await db.AccountsReceivables
-            .Where(r => r.CompanyId == companyId && r.Status != "recebido")
-            .SumAsync(r => (decimal?)r.NetAmount, ct) ?? 0m;
-        var open = payables.Where(p => p.Status != "pago").ToList();
-        var stockValue = await db.Products
-            .Where(p => p.CompanyId == companyId && p.Stock > 0)
-            .SumAsync(p => (decimal?)(p.Stock * p.CostPrice), ct) ?? 0m;
-        var payroll = await db.Employees
-            .Where(e => e.CompanyId == companyId && e.Active)
-            .SumAsync(e => (decimal?)e.Salary, ct) ?? 0m;
-
-        return new CashSummaryDto(
-            from, to,
-            openingBalance,
-            contributionsIn, salesIn, receivedIn, contributionsIn + salesIn + receivedIn + supplierRefundsIn,
-            purchasesOut, equipmentOut, expensesOut, purchasesOut + equipmentOut + expensesOut + customerRefundsOut,
-            openingBalance + contributionsIn + salesIn + receivedIn + supplierRefundsIn - purchasesOut - equipmentOut - expensesOut - customerRefundsOut,
-            Sum(m => m.Date <= today),
-            toReceive,
-            open.Sum(p => p.Amount),
-            open.Where(p => p.Status == "vencido" || p.DueDate < today).Sum(p => p.Amount),
-            open.Where(p => p.Category == "compras").Sum(p => p.Amount),
-            stockValue,
-            payroll,
-            [.. movements.Where(InPeriod).OrderByDescending(m => m.Date).ThenBy(m => m.Kind)]);
+        return (movements, payables);
     }
 
     public async Task<List<CapitalContributionDto>> GetContributionsAsync(CancellationToken ct) =>
