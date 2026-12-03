@@ -40,7 +40,9 @@ public record PurchaseEntryDto(
     // "nao_aplicavel" | "pendente" | "parcial" | "devolvido" - só existe para compra paga e cancelada.
     string RefundStatus = "nao_aplicavel",
     decimal RefundedAmount = 0,
-    List<PurchaseRefundDto>? Refunds = null);
+    List<PurchaseRefundDto>? Refunds = null,
+    // Valor total da compra: itens (TotalAmount) + frete. É o que sai do caixa e vai para a conta a pagar.
+    decimal TotalWithShipping = 0);
 
 public record PurchaseRefundDto(Guid Id, decimal Amount, DateOnly Date, string? Notes, string CreatedBy, DateTime CreatedAt);
 

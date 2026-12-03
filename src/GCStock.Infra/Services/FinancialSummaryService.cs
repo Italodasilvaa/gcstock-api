@@ -125,7 +125,7 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
 
         var topSuppliers = purchases
             .GroupBy(p => string.IsNullOrWhiteSpace(p.SupplierName) ? "(sem fornecedor)" : p.SupplierName)
-            .Select(g => new SupplierSpendDto(g.Key, g.Count(), g.Sum(p => p.TotalAmount)))
+            .Select(g => new SupplierSpendDto(g.Key, g.Count(), g.Sum(p => p.TotalAmount + p.ShippingCost)))
             .OrderByDescending(x => x.Amount)
             .Take(5)
             .ToList();
@@ -195,9 +195,10 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
         return new FinancialSummaryDto(
             from, to,
             purchases.Count,
-            purchases.Sum(p => p.TotalAmount),
-            purchases.Where(p => p.PaymentStatus == "pago").Sum(p => p.TotalAmount),
-            purchases.Where(p => p.PaymentStatus != "pago").Sum(p => p.TotalAmount),
+            // Valores de compra já com o frete (o frete faz parte do que se paga ao fornecedor/transportadora).
+            purchases.Sum(p => p.TotalAmount + p.ShippingCost),
+            purchases.Where(p => p.PaymentStatus == "pago").Sum(p => p.TotalAmount + p.ShippingCost),
+            purchases.Where(p => p.PaymentStatus != "pago").Sum(p => p.TotalAmount + p.ShippingCost),
             purchases.Sum(p => p.ShippingCost),
             topSuppliers,
             completed.Count,
