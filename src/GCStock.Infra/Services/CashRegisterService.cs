@@ -42,11 +42,13 @@ public class CashRegisterService(GCStockDbContext db, ICurrentUserContext curren
             .Select(c => new
             {
                 c.Id, c.Name, c.Active,
-                Open = c.Sessions.Where(s => s.Status == "aberto").Select(s => new { s.Id, s.OpenedAt, s.OpenedBy }).FirstOrDefault(),
+                Open = c.Sessions.Where(s => s.Status == "aberto").Select(s => new { s.Id, s.OpenedAt, s.OpenedBy, s.OpenedById }).FirstOrDefault(),
             })
             .ToListAsync(ct);
+        var me = UserKey;
         return [.. points.Select(p => new CashPointDto(
-            p.Id, p.Name, p.Active, p.Open is null ? null : new CashSessionBriefDto(p.Open.Id, p.Open.OpenedAt, p.Open.OpenedBy)))];
+            p.Id, p.Name, p.Active,
+            p.Open is null ? null : new CashSessionBriefDto(p.Open.Id, p.Open.OpenedAt, p.Open.OpenedBy, p.Open.OpenedById == me)))];
     }
 
     public async Task<CashPointDto> CreatePointAsync(SaveCashPointRequest request, CancellationToken ct)
@@ -74,7 +76,7 @@ public class CashRegisterService(GCStockDbContext db, ICurrentUserContext curren
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync("editou", "Caixa do dia", point.Name, point.Active ? null : "desativado", ct);
         return new CashPointDto(point.Id, point.Name, point.Active,
-            open is null ? null : new CashSessionBriefDto(open.Id, open.OpenedAt, open.OpenedBy));
+            open is null ? null : new CashSessionBriefDto(open.Id, open.OpenedAt, open.OpenedBy, open.OpenedById == UserKey));
     }
 
     // ---- Consultas
@@ -256,6 +258,15 @@ public class CashRegisterService(GCStockDbContext db, ICurrentUserContext curren
             $"{session.CashRegister?.Name} • esperado {summary.ExpectedCash.ToString("C", PtBr)} • contado {session.CountedAmount.Value.ToString("C", PtBr)} • diferença {difference.ToString("C", PtBr)}",
             closingNotes, ct);
         return await ToDtoAsync(session, ct);
+    }
+
+    public async Task<string?> SaleBlockReasonAsync(CancellationToken ct)
+    {
+        if (await CashSessions.OpenIdAsync(db, currentUser, ct) is not null) return null;
+        var anyOpen = await db.CashRegisterSessions.AnyAsync(s => s.CompanyId == currentUser.CompanyId && s.Status == "aberto", ct);
+        return anyOpen
+            ? "Há mais de um caixa aberto. Escolha em qual caixa você está vendendo."
+            : "O caixa está fechado. Abra o caixa (ou chame o responsável) para vender.";
     }
 
     public async Task RecordClientCashPaymentAsync(string clientName, decimal amount, CancellationToken ct)
