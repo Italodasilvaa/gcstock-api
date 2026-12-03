@@ -11,6 +11,7 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
 {
     // Horário de Brasília (UTC-3): o dia da venda é o dia local.
     private static readonly TimeSpan BrazilOffset = TimeSpan.FromHours(-3);
+    private static readonly System.Globalization.CultureInfo PtBr = new("pt-BR");
     private static readonly string[] CardOrCreditModes = ["credito_vista", "parcelado", "a_prazo"];
 
     private static DateOnly Today() => DateOnly.FromDateTime(DateTime.UtcNow + BrazilOffset);
@@ -53,14 +54,16 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
         // é compensada pela devolução do fornecedor, lançada à parte abaixo.
         var purchases = await db.PurchaseEntries
             .Where(p => p.CompanyId == companyId && (!p.IsDeleted || p.PaymentStatus == "pago"))
-            .Select(p => new { p.EntryDate, p.OrderCode, p.SupplierName, p.TotalAmount, p.PaymentStatus, p.IsDeleted })
+            .Select(p => new { p.EntryDate, p.OrderCode, p.SupplierName, p.TotalAmount, p.ShippingCost, p.PaymentStatus, p.IsDeleted })
             .ToListAsync(ct);
         movements.AddRange(purchases.Select(p =>
             new CashMovementDto(
                 p.EntryDate, "compra",
                 $"Compra {p.OrderCode} ({p.SupplierName})"
+                    + (p.ShippingCost > 0 ? $" — inclui frete {p.ShippingCost.ToString("C", PtBr)}" : "")
                     + (p.IsDeleted ? " — cancelada" : p.PaymentStatus == "pago" ? "" : " — a pagar"),
-                -p.TotalAmount)));
+                // O frete faz parte do valor da compra: sai do caixa junto com os itens.
+                -(p.TotalAmount + p.ShippingCost))));
 
         // Entradas: dinheiro devolvido pelo fornecedor por compras pagas e canceladas
         var refunds = await db.PurchaseRefunds
