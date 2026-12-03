@@ -419,9 +419,11 @@ public class PosService(GCStockDbContext db, ICurrentUserContext currentUser, IA
             }
         }
 
+        var cashSessionId = await CashSessions.OpenIdAsync(db, currentUser, ct);
         db.SaleRecords.Add(new SaleRecord
         {
             CompanyId = currentUser.CompanyId,
+            CashRegisterSessionId = cashSessionId,
             SaleId = saleId,
             ReceiptNumber = receiptNumber,
             Timestamp = now,

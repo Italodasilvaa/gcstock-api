@@ -4,13 +4,34 @@ namespace GCStock.Application.Access;
 public record PermissionInfo(string Key, string Label, string Description, string Group);
 
 /// <summary>
-/// Permissões granulares das operações de escrita (criar/editar/excluir) de cada tela, atribuídas a funcionários.
-/// O dono da empresa (Administrator) possui todas implicitamente, sem cadastro. Consultar (GET) é liberado a qualquer
-/// usuário autenticado. Para criar uma nova permissão: adicione a constante e a entrada em <see cref="All"/> e proteja
-/// a rota com <c>.RequireAuthorization(Permissions.Xxx)</c>; a policy é registrada sozinha e o front exibe a opção.
+/// Permissões granulares atribuídas a funcionários: as operações de escrita (criar/editar/excluir) de cada tela e o acesso
+/// às telas (o menu só mostra a tela a quem tem alguma permissão dela). O dono da empresa (Administrator) possui todas
+/// implicitamente, sem cadastro. Para criar uma nova permissão de escrita: adicione a constante e a entrada em
+/// <see cref="All"/> e proteja a rota com <c>.RequireAuthorization(Permissions.Xxx)</c>; a policy é registrada sozinha e
+/// o front exibe a opção.
 /// </summary>
 public static class Permissions
 {
+    // Acesso às telas (menu). Hoje controlam o que aparece no menu e as rotas da tela; as consultas (GET) da API ainda
+    // são liberadas a qualquer usuário logado, porque uma tela usa dados de outras (ex.: o PDV lista clientes).
+    public const string DashboardView = "dashboard.ver";
+    public const string KitsView = "kits.ver";
+    public const string StockView = "estoque.ver";
+    public const string PurchasesView = "compras.ver";
+    public const string SalesHistoryView = "vendas.historico";
+    public const string FinanceView = "financeiro.ver";
+    public const string ClientsView = "clientes.ver";
+    public const string ReportsView = "relatorios.ver";
+    public const string ActivitiesView = "atividades.ver";
+    public const string CompanyView = "gestao.ver";
+
+    /// <summary>Permissões de acesso a telas: valem no menu e nas rotas da tela, não protegem rotas da API.</summary>
+    public static readonly IReadOnlyList<string> ScreenAccess =
+    [
+        DashboardView, KitsView, StockView, PurchasesView, SalesHistoryView, FinanceView, ClientsView,
+        ReportsView, ActivitiesView, CompanyView,
+    ];
+
     // Produtos
     public const string ProductsCreate = "produtos.criar";
     public const string ProductsEdit = "produtos.editar";
@@ -40,6 +61,10 @@ public static class Permissions
     /// <summary>Vender a prazo acima do limite de crédito do cliente (validado no PosService, não por rota).</summary>
     public const string SalesExceedCredit = "vendas.exceder-limite";
 
+    // Caixa do dia
+    /// <summary>Abrir e fechar caixa, sangria e reforço. Ver os valores de todos os caixas é só do administrador.</summary>
+    public const string CashRegisterOperate = "caixa.operar";
+
     // Clientes
     public const string ClientsCreate = "clientes.criar";
     public const string ClientsEdit = "clientes.editar";
@@ -54,7 +79,7 @@ public static class Permissions
     public const string LossesCreate = "perdas.registrar";
     public const string LossesUndo = "perdas.desfazer";
 
-    // Caixa da empresa
+    // Gestão da empresa
     public const string CapitalManage = "aportes.gerenciar";
 
     // Financeiro
@@ -76,6 +101,8 @@ public static class Permissions
 
     public static readonly IReadOnlyList<PermissionInfo> All =
     [
+        new(DashboardView, "Ver o Dashboard", "Acessar o painel com o resumo do dia, alertas e indicadores.", "Dashboard"),
+
         new(ProductsCreate, "Cadastrar produtos", "Criar novos produtos no estoque.", "Produtos"),
         new(ProductsEdit, "Editar produtos", "Alterar dados, preços e estoque dos produtos.", "Produtos"),
         new(ProductsDelete, "Excluir produtos", "Remover produtos do estoque.", "Produtos"),
@@ -84,19 +111,27 @@ public static class Permissions
         new(CategoriesEdit, "Editar categorias", "Renomear e reordenar categorias de produto.", "Categorias de produto"),
         new(CategoriesDelete, "Excluir categorias", "Remover categorias de produto.", "Categorias de produto"),
 
+        new(KitsView, "Ver kits de churrasco", "Acessar a tela de kits (só consulta, sem as permissões abaixo).", "Kits de churrasco"),
         new(KitsCreate, "Criar kits de churrasco", "Montar novos kits de churrasco.", "Kits de churrasco"),
         new(KitsEdit, "Editar kits de churrasco", "Alterar componentes, preço e imagem dos kits.", "Kits de churrasco"),
         new(KitsDelete, "Excluir kits de churrasco", "Remover kits de churrasco.", "Kits de churrasco"),
 
+        new(StockView, "Ver o estoque", "Acessar o estoque, os lotes e a tabela de preços.", "Estoque"),
+
+        new(PurchasesView, "Ver compras", "Acessar a tela de compras e entradas (só consulta, sem as permissões abaixo).", "Compras"),
         new(PurchasesCreate, "Lançar compras", "Registrar novas entradas de compra.", "Compras"),
         new(PurchasesEdit, "Editar pedidos de compra", "Alterar entradas de compra já lançadas (compra paga: só fornecedor e nota) e registrar devolução do fornecedor.", "Compras"),
         new(PurchasesDelete, "Cancelar pedidos de compra", "Cancelar uma entrada de compra lançada por engano (estorna estoque e custo; só se nada dela foi vendido). O histórico é mantido.", "Compras"),
 
-        new(SalesCreate, "Realizar vendas", "Finalizar vendas no PDV.", "Vendas (PDV)"),
+        new(SalesCreate, "Realizar vendas", "Acessar o PDV e finalizar vendas.", "Vendas (PDV)"),
+        new(SalesHistoryView, "Ver histórico de vendas", "Acessar o histórico de vendas (só consulta; cancelar exige a permissão abaixo).", "Vendas (PDV)"),
         new(SalesCancel, "Cancelar vendas", "Cancelar (estornar) vendas já finalizadas e registrar devolução parcial de itens: devolve o estoque apto e ajusta o financeiro.", "Vendas (PDV)"),
         new(SalesEditPrice, "Alterar preço na venda", "Mudar o preço de um item no carrinho do PDV, vendendo por valor diferente do cadastro.", "Vendas (PDV)"),
         new(SalesExceedCredit, "Exceder limite de crédito", "Autorizar uma venda a prazo que faz o saldo em aberto do cliente passar do limite de crédito dele. A exceção fica registrada.", "Vendas (PDV)"),
 
+        new(CashRegisterOperate, "Abrir e fechar caixa", "Abrir o caixa com o troco, fazer sangria e reforço e fechar contando o dinheiro da gaveta. Ao entrar no sistema com todos os caixas fechados, abre direto a tela do caixa.", "Caixa do dia"),
+
+        new(ClientsView, "Ver clientes", "Acessar a tela de clientes (só consulta, sem as permissões abaixo).", "Clientes"),
         new(ClientsCreate, "Cadastrar clientes", "Criar novos clientes.", "Clientes"),
         new(ClientsEdit, "Editar clientes", "Alterar dados e limite de crédito dos clientes.", "Clientes"),
         new(ClientsDelete, "Excluir clientes", "Apagar clientes sem contas a receber em aberto.", "Clientes"),
@@ -108,7 +143,10 @@ public static class Permissions
         new(LossesCreate, "Registrar perdas", "Lançar perdas de estoque (vencimento, quebra, furto...) com o valor do prejuízo; abate do estoque.", "Perdas e quebras"),
         new(LossesUndo, "Desfazer perdas", "Desfazer uma perda lançada por engano; devolve a quantidade ao estoque.", "Perdas e quebras"),
 
-        new(CapitalManage, "Lançar aportes no caixa", "Registrar e excluir aportes de capital (dinheiro colocado na empresa).", "Caixa da empresa"),
+        new(CompanyView, "Ver gestão da empresa", "Acessar a gestão da empresa: caixa da empresa, aportes, despesas e folha.", "Gestão da empresa"),
+        new(CapitalManage, "Lançar aportes no caixa", "Registrar e excluir aportes de capital (dinheiro colocado na empresa).", "Gestão da empresa"),
+
+        new(FinanceView, "Ver o financeiro", "Acessar o financeiro: resultado (DRE), mês a mês, contas a pagar e a receber, cartões e lotes.", "Financeiro"),
 
         new(PayablesCreate, "Lançar contas a pagar", "Criar títulos de contas a pagar.", "Contas a pagar"),
         new(PayablesSettle, "Dar baixa em contas a pagar", "Marcar contas a pagar como pagas.", "Contas a pagar"),
@@ -126,6 +164,9 @@ public static class Permissions
         new(FeesEdit, "Editar taxas de pagamento", "Alterar, ativar/desativar e reordenar taxas.", "Configurações"),
         new(FeesDelete, "Excluir taxas de pagamento", "Remover formas de pagamento cadastradas.", "Configurações"),
         new(AlertsEdit, "Editar alertas sanitários", "Alterar a configuração dos alertas de validade.", "Configurações"),
+
+        new(ReportsView, "Ver relatórios", "Acessar os relatórios.", "Relatórios"),
+        new(ActivitiesView, "Ver atividades da equipe", "Acessar o registro de tudo o que a equipe fez no sistema.", "Atividades da equipe"),
     ];
 
     public static IReadOnlyList<string> AllKeys { get; } = All.Select(p => p.Key).ToList();

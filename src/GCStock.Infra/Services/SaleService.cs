@@ -149,6 +149,7 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
         sale.Status = "cancelada";
         sale.CanceledAt = now;
         sale.CanceledBy = currentUser.UserName;
+        sale.CancelCashRegisterSessionId = await CashSessions.OpenIdAsync(db, currentUser, ct);
         sale.CancelReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
 
         await db.SaveChangesAsync(ct);
@@ -291,6 +292,7 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
         }
         saleReturn.ReceivableAbated = totalRefund - toAbate;
         saleReturn.CashRefundAmount = toAbate;
+        if (toAbate > 0) saleReturn.CashRegisterSessionId = await CashSessions.OpenIdAsync(db, currentUser, ct);
 
         db.SaleReturns.Add(saleReturn);
         await db.SaveChangesAsync(ct);

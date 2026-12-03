@@ -23,4 +23,7 @@ public interface ICurrentUserContext
 
     /// <summary>true quando o usuário é o dono/administrador (não um funcionário) — controla troca/cadastro de empresas.</summary>
     bool IsOwner { get; }
+
+    /// <summary>Caixa (gaveta) em que o usuário está trabalhando, enviado pela tela no cabeçalho X-Caixa-Id.</summary>
+    Guid? CashRegisterId => null;
 }

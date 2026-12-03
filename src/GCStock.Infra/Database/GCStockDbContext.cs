@@ -30,6 +30,9 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
 
     public DbSet<AccountsPayable> AccountsPayables => Set<AccountsPayable>();
     public DbSet<CapitalContribution> CapitalContributions => Set<CapitalContribution>();
+    public DbSet<CashRegister> CashRegisters => Set<CashRegister>();
+    public DbSet<CashRegisterSession> CashRegisterSessions => Set<CashRegisterSession>();
+    public DbSet<CashRegisterMovement> CashRegisterMovements => Set<CashRegisterMovement>();
     public DbSet<AccountsReceivable> AccountsReceivables => Set<AccountsReceivable>();
     public DbSet<PaymentFeeSetting> PaymentFeeSettings => Set<PaymentFeeSetting>();
     public DbSet<CardSettlement> CardSettlements => Set<CardSettlement>();
@@ -155,6 +158,42 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
             e.Property(x => x.AmountKg).HasColumnType(qtyType);
         });
 
+        modelBuilder.Entity<CashRegister>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Company).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.CompanyId);
+            e.Property(x => x.Name).HasMaxLength(60);
+            e.HasMany(x => x.Sessions).WithOne(s => s.CashRegister).HasForeignKey(s => s.CashRegisterId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CashRegisterSession>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Company).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.CompanyId, x.OpenedAt });
+            // Um turno aberto por caixa (gaveta).
+            e.HasIndex(x => x.CashRegisterId).IsUnique().HasFilter("\"Status\" = 'aberto'").HasDatabaseName("IX_CashRegisterSessions_OneOpenPerRegister");
+            e.Property(x => x.Status).HasMaxLength(20);
+            e.Property(x => x.OpenedBy).HasMaxLength(200);
+            e.Property(x => x.ClosedBy).HasMaxLength(200);
+            e.Property(x => x.Notes).HasMaxLength(500);
+            e.Property(x => x.OpeningAmount).HasColumnType(moneyType);
+            e.Property(x => x.ExpectedAmount).HasColumnType(moneyType);
+            e.Property(x => x.CountedAmount).HasColumnType(moneyType);
+            e.HasMany(x => x.Movements).WithOne(m => m.Session).HasForeignKey(m => m.SessionId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CashRegisterMovement>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.SessionId);
+            e.Property(x => x.Kind).HasMaxLength(30);
+            e.Property(x => x.Reason).HasMaxLength(300);
+            e.Property(x => x.CreatedBy).HasMaxLength(200);
+            e.Property(x => x.Amount).HasColumnType(moneyType);
+        });
+
         modelBuilder.Entity<CapitalContribution>(e =>
         {
             e.HasKey(x => x.Id);
@@ -210,6 +249,7 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
         {
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.CompanyId, x.Date });
+            e.HasIndex(x => x.CashRegisterSessionId);
             e.HasOne(x => x.SaleRecord).WithMany().HasForeignKey(x => x.SaleRecordId).OnDelete(DeleteBehavior.Restrict);
             e.HasMany(x => x.Items).WithOne(i => i.SaleReturn).HasForeignKey(i => i.SaleReturnId).OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.RefundAmount).HasColumnType(moneyType);
@@ -331,6 +371,9 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
             // Consultas por período (histórico, caixa, DRE, painel) e número da venda único por empresa (só os gerados pelo sistema, VEN-...;
             // os antigos eram aleatórios e podem se repetir).
             e.HasIndex(x => new { x.CompanyId, x.Timestamp });
+            // Vendas e cancelamentos de cada caixa do dia.
+            e.HasIndex(x => x.CashRegisterSessionId);
+            e.HasIndex(x => x.CancelCashRegisterSessionId);
             e.HasIndex(x => new { x.CompanyId, x.ReceiptNumber }).IsUnique().HasFilter("\"ReceiptNumber\" LIKE 'VEN-%'");
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Company).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Cascade);
