@@ -1,4 +1,5 @@
 using GCStock.Domain.Entities;
+using GCStock.Domain.Services;
 using GCStock.Infra.Database;
 
 namespace GCStock.Infra.Services;
@@ -28,6 +29,10 @@ internal static class CostHistory
             if (!before.TryGetValue(product.Id, out var previous) || previous == product.CostPrice) continue;
             changed.Add(product);
 
+            // Produto com margem cadastrada: o preço de venda acompanha o custo novo (fica registrado no histórico).
+            var previousPrice = product.SellingPrice;
+            var priceChanged = ProductPricing.ApplyMarkup(product);
+
             db.ProductCostHistories.Add(new ProductCostHistory
             {
                 CompanyId = companyId,
@@ -39,6 +44,8 @@ internal static class CostHistory
                 PurchaseEntryId = purchase?.Id,
                 PurchaseCode = purchase?.OrderCode,
                 CreatedBy = createdBy,
+                PreviousSellingPrice = priceChanged ? previousPrice : null,
+                NewSellingPrice = priceChanged ? product.SellingPrice : null,
             });
         }
 

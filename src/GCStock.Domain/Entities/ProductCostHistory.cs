@@ -15,6 +15,10 @@ public class ProductCostHistory
     public decimal PreviousCost { get; set; }
     public decimal NewCost { get; set; }
 
+    /// <summary>Preço de venda antes/depois, quando o produto tem margem e o preço foi recalculado junto (senão nulos).</summary>
+    public decimal? PreviousSellingPrice { get; set; }
+    public decimal? NewSellingPrice { get; set; }
+
     public string Source { get; set; } = "compra";
     public Guid? PurchaseEntryId { get; set; }
     /// <summary>Código do pedido (PED-...) no momento da mudança, para exibir sem depender da compra continuar existindo.</summary>
