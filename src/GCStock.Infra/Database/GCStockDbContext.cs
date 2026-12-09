@@ -104,6 +104,7 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
             e.Property(x => x.Stock).HasColumnType(qtyType);
             e.Property(x => x.MinStock).HasColumnType(qtyType);
             e.Property(x => x.CostPrice).HasColumnType(unitCostType);
+            e.Property(x => x.MarkupPercent).HasColumnType("decimal(7,2)");
             e.Property(x => x.SellingPrice).HasColumnType(moneyType);
         });
 
@@ -280,6 +281,8 @@ public class GCStockDbContext(DbContextOptions<GCStockDbContext> options) : DbCo
 
         modelBuilder.Entity<ProductCostHistory>(e =>
         {
+            e.Property(x => x.PreviousSellingPrice).HasColumnType(moneyType);
+            e.Property(x => x.NewSellingPrice).HasColumnType(moneyType);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.CompanyId, x.ProductId, x.CreatedAt });
             e.Property(x => x.PreviousCost).HasColumnType(unitCostType);

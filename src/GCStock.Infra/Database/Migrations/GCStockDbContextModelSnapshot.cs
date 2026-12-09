@@ -977,6 +977,9 @@ namespace GCStock.Infra.Database.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("MarkupPercent")
+                        .HasColumnType("decimal(7,2)");
+
                     b.Property<decimal>("MinStock")
                         .HasColumnType("decimal(18,3)");
 
@@ -1070,8 +1073,14 @@ namespace GCStock.Infra.Database.Migrations
                     b.Property<decimal>("NewCost")
                         .HasColumnType("decimal(18,4)");
 
+                    b.Property<decimal?>("NewSellingPrice")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<decimal>("PreviousCost")
                         .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("PreviousSellingPrice")
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");

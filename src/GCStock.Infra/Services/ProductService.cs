@@ -60,13 +60,16 @@ public class ProductService(GCStockDbContext db, ICurrentUserContext currentUser
                 // Todo ajuste de saldo deixa rastro: quanto era, quanto ficou, quem fez.
                 AddAdjustmentMovement(existing, stockBefore, existing.Stock);
                 if (request.MinStock is not null) existing.MinStock = request.MinStock.Value;
+                if (request.MarkupPercent is not null) existing.MarkupPercent = ValidMarkup(request.MarkupPercent.Value);
                 var costBefore = CostHistory.Snapshot([existing]);
                 if (request.CostPrice is not null) existing.CostPrice = request.CostPrice.Value;
                 // Custo mudou à mão: os kits que usam o produto são recalculados na mesma gravação.
                 await KitCostRecalculator.RecalculateForProductsAsync(
                     db, currentUser.CompanyId, currentUser.UserName,
                     CostHistory.RecordChanges(db, currentUser.CompanyId, currentUser.UserName, costBefore, [existing], "ajuste_manual", null), ct);
-                if (request.SellingPrice is not null) existing.SellingPrice = request.SellingPrice.Value;
+                // Com margem, o preço é calculado do custo; o digitado só vale para produto com preço à mão.
+                if (request.SellingPrice is not null && existing.MarkupPercent is null) existing.SellingPrice = request.SellingPrice.Value;
+                ProductPricing.ApplyMarkup(existing);
                 if (request.IsPerishable is not null) existing.IsPerishable = request.IsPerishable.Value;
                 if (request.AlertDays is not null) existing.AlertDays = request.AlertDays.Value;
                 if (request.StorageTemp is not null) existing.StorageTemp = request.StorageTemp;
@@ -118,7 +121,9 @@ public class ProductService(GCStockDbContext db, ICurrentUserContext currentUser
             ImageUrl = request.ImageUrl ?? string.Empty,
             SubLocation = request.SubLocation,
             IsPromo = request.IsPromo ?? false,
+            MarkupPercent = request.MarkupPercent is { } markup ? ValidMarkup(markup) : null,
         };
+        ProductPricing.ApplyMarkup(saved);
         db.Products.Add(saved);
         AddAdjustmentMovement(saved, 0m, saved.Stock);
         // Custo informado no cadastro é o primeiro ponto do histórico (de zero para o custo inicial).
@@ -137,7 +142,8 @@ public class ProductService(GCStockDbContext db, ICurrentUserContext currentUser
             .OrderByDescending(h => h.CreatedAt)
             .ToListAsync(ct);
         return rows.Select(h => new ProductCostHistoryDto(
-            h.Id, h.PreviousCost, h.NewCost, h.Source, h.PurchaseCode, h.CreatedAt, h.CreatedBy)).ToList();
+            h.Id, h.PreviousCost, h.NewCost, h.Source, h.PurchaseCode, h.CreatedAt, h.CreatedBy,
+            h.PreviousSellingPrice, h.NewSellingPrice)).ToList();
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken ct)
@@ -190,5 +196,13 @@ public class ProductService(GCStockDbContext db, ICurrentUserContext currentUser
     private static ProductDto ToDto(Product p) => new(
         p.Id, p.Sku, p.Code, p.Ean, p.Name, p.Category, p.Unit, p.Stock, p.MinStock, p.CostPrice, p.SellingPrice,
         p.IsPerishable, p.AlertDays, p.StorageTemp, p.NearestExpiry, p.ExpiryDaysRemaining, p.ExpiryStatus,
-        p.LotNumber, p.Supplier, p.ImageUrl, p.SubLocation, p.IsPromo);
+        p.LotNumber, p.Supplier, p.ImageUrl, p.SubLocation, p.IsPromo, p.MarkupPercent);
+
+    /// <summary>0 (ou menos) = volta para o preço à mão; acima disso, entre 0,01% e 1000%.</summary>
+    private static decimal? ValidMarkup(decimal value)
+    {
+        if (value <= 0) return null;
+        if (value > 1000) throw new ArgumentException("A margem sobre o custo pode ser de no máximo 1000%.");
+        return Math.Round(value, 2, MidpointRounding.AwayFromZero);
+    }
 }

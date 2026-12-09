@@ -22,7 +22,9 @@ public record ProductDto(
     string Supplier,
     string ImageUrl,
     string? SubLocation,
-    bool? IsPromo);
+    bool? IsPromo,
+    // Margem sobre o custo (%) que calcula o preço de venda sozinho; nulo = preço à mão.
+    decimal? MarkupPercent = null);
 
 public record SaveProductRequest(
     Guid? Id,
@@ -45,11 +47,16 @@ public record SaveProductRequest(
     string? Supplier,
     string? ImageUrl,
     string? SubLocation,
-    bool? IsPromo);
+    bool? IsPromo,
+    // Margem sobre o custo (%): com valor, o preço de venda é calculado (o SellingPrice enviado é ignorado).
+    // 0 = volta ao preço à mão. Nulo = não altera.
+    decimal? MarkupPercent = null);
 
 /// <summary>Uma mudança do custo médio do produto. Source: "compra" | "edicao_compra" | "cancelamento_compra" | "ajuste_manual".</summary>
 public record ProductCostHistoryDto(
-    Guid Id, decimal PreviousCost, decimal NewCost, string Source, string? PurchaseCode, DateTime CreatedAt, string CreatedBy);
+    Guid Id, decimal PreviousCost, decimal NewCost, string Source, string? PurchaseCode, DateTime CreatedAt, string CreatedBy,
+    // Preço de venda recalculado pela margem junto com o custo (nulos quando o preço é à mão).
+    decimal? PreviousSellingPrice = null, decimal? NewSellingPrice = null);
 
 public interface IProductService
 {

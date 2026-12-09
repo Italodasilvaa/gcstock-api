@@ -17,6 +17,13 @@ public class Product
     public decimal MinStock { get; set; }
     public decimal CostPrice { get; set; }
     public decimal SellingPrice { get; set; }
+
+    /// <summary>
+    /// Margem sobre o custo (%) para o preço de venda sair sozinho: a cada nota (ou mudança de custo) o preço vira
+    /// custo médio × (1 + margem), arredondado para cima até o ",90". Nulo = preço de venda definido à mão.
+    /// </summary>
+    public decimal? MarkupPercent { get; set; }
+
     public bool IsPerishable { get; set; } = true;
     public int AlertDays { get; set; } = 3;
     public string StorageTemp { get; set; } = string.Empty;
