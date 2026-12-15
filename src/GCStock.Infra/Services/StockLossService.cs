@@ -67,7 +67,9 @@ public class StockLossService(GCStockDbContext db, ICurrentUserContext currentUs
         }
         else
         {
-            consumption = await StockLots.ConsumeAsync(db, currentUser.CompanyId, product.Id, request.Qty, ct);
+            // Perda sem lote escolhido sai primeiro dos lotes vencidos (a ordem é pela validade). Antes os vencidos eram
+            // pulados: a perda por vencimento tirava a carne boa e o lote vencido continuava no estoque, bloqueando venda.
+            consumption = await StockLots.ConsumeAsync(db, currentUser.CompanyId, product.Id, request.Qty, ct, includeExpired: true);
         }
 
         // O custo médio do que sobra NÃO muda: o prejuízo é a quantidade vezes o custo informado (ou o médio atual).

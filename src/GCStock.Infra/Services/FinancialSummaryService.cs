@@ -141,14 +141,12 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
             .Select(g => new ExpenseCategoryDto(g.Key, g.Sum(p => p.Amount)))
             .OrderByDescending(x => x.Amount)
             .ToList();
-        var operatingExpenses = payables.Where(p => p.Category == "outros").Sum(p => p.Amount);
+        // Frete das compras é despesa do período (pela data de entrada): sai do caixa e não entra no custo dos produtos.
+        var operatingExpenses = payables.Where(p => p.Category == "outros").Sum(p => p.Amount) + purchases.Sum(p => p.ShippingCost);
         var capitalExpenses = payables.Where(p => p.Category is "equipamento" or "investimento").Sum(p => p.Amount);
 
-        var monthlyPayroll = await db.Employees
-            .Where(e => e.CompanyId == companyId && e.Active)
-            .SumAsync(e => (decimal?)e.Salary, ct) ?? 0m;
-        var monthsTouched = (to.Year - from.Year) * 12 + to.Month - from.Month + 1;
-        var payroll = monthlyPayroll * monthsTouched;
+        var payroll = await Payroll.ForPeriodAsync(
+            db, companyId, from, to, DateOnly.FromDateTime(DateTime.UtcNow + BrazilOffset), ct);
 
         // ---------- Perdas de estoque (desfeitas não contam)
         var losses = await db.StockLosses

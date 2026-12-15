@@ -46,8 +46,14 @@ public class Employee
     public bool Active { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
-    /// <summary>Salário mensal — somado automaticamente ao fechamento mensal (Financeiro &amp; DRE &gt; Visão Mensal).</summary>
+    /// <summary>Salário mensal — somado ao resultado de cada mês entre a admissão e a saída (ver Payroll).</summary>
     public decimal Salary { get; set; }
+
+    /// <summary>Data de admissão: o salário entra no resultado a partir deste mês.</summary>
+    public DateOnly HiredAt { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
+
+    /// <summary>Data de saída (desligamento). O salário entra até este mês. Independe do acesso ao sistema (Active).</summary>
+    public DateOnly? TerminatedAt { get; set; }
 
     /// <summary>Permissões granulares (chaves de GCStock.Application.Access.Permissions), ex.: "compras.editar". O dono da empresa não precisa: tem todas.</summary>
     public List<string> Permissions { get; set; } = [];
