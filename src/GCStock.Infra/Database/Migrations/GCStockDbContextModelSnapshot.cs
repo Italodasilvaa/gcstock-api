@@ -675,6 +675,9 @@ namespace GCStock.Infra.Database.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<DateOnly>("HiredAt")
+                        .HasColumnType("date");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -696,6 +699,9 @@ namespace GCStock.Infra.Database.Migrations
 
                     b.Property<decimal>("Salary")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateOnly?>("TerminatedAt")
+                        .HasColumnType("date");
 
                     b.HasKey("Id");
 

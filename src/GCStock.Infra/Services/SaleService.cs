@@ -197,9 +197,12 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
         var previousLines = await db.SaleReturnItems.Where(r => itemIds.Contains(r.SaleItemId)).ToListAsync(ct);
         var returnedQty = previousLines.GroupBy(p => p.SaleItemId).ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
         var restockedQty = previousLines.Where(p => p.Restocked).GroupBy(p => p.SaleItemId).ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
-        var previousRefund = await db.SaleReturns
+        var previousReturns = await db.SaleReturns
             .Where(r => r.SaleRecordId == sale.Id && r.CompanyId == currentUser.CompanyId)
-            .SumAsync(r => (decimal?)r.RefundAmount, ct) ?? 0m;
+            .Select(r => new { r.RefundAmount, r.NetRevenueReturned })
+            .ToListAsync(ct);
+        var previousRefund = previousReturns.Sum(r => r.RefundAmount);
+        var previousNetReturned = previousReturns.Sum(r => r.NetRevenueReturned);
 
         var kitIds = sale.Items.Where(i => i.KitId.HasValue).Select(i => i.KitId!.Value).Distinct().ToList();
         var kits = kitIds.Count > 0
@@ -262,6 +265,16 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
 
             ApplyStockForReturn(item, line, restockedQty.GetValueOrDefault(item.Id), kits, products, lots, sale, reason, now, today);
         }
+
+        // Cada linha é arredondada ao centavo: somadas, as devoluções em partes podiam passar do total pago por 1 ou 2
+        // centavos e a última era recusada. A devolução que fecha a venda devolve exatamente o que falta; as outras
+        // nunca passam do que falta.
+        var fullyReturned = sale.Items.All(i =>
+            returnedQty.GetValueOrDefault(i.Id) + lines.Where(l => l.SaleItemId == i.Id).Sum(l => l.Qty) >= i.Qty - 0.0005m);
+        var refundLeft = sale.Total - previousRefund;
+        var netLeft = sale.NetAmount - previousNetReturned;
+        computedRefund = fullyReturned ? refundLeft : Math.Min(computedRefund, refundLeft);
+        saleReturn.NetRevenueReturned = fullyReturned ? netLeft : Math.Min(saleReturn.NetRevenueReturned, netLeft);
 
         var totalRefund = request.RefundAmount is > 0 ? Math.Round(request.RefundAmount.Value, 2, MidpointRounding.AwayFromZero) : computedRefund;
         if (totalRefund <= 0) throw new ArgumentException("O valor devolvido deve ser maior que zero.");

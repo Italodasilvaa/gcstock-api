@@ -47,9 +47,7 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
             .SumAsync(r => (decimal?)r.NetAmount, ct) ?? 0m;
         var open = payables.Where(p => p.Status != "pago").ToList();
         var stockValue = await StockValueAsync(companyId, ct);
-        var payroll = await db.Employees
-            .Where(e => e.CompanyId == companyId && e.Active)
-            .SumAsync(e => (decimal?)e.Salary, ct) ?? 0m;
+        var payroll = await Payroll.CurrentMonthlyAsync(db, companyId, today, ct);
 
         return new CashSummaryDto(
             from, to,
