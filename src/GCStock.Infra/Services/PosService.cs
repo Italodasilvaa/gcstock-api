@@ -274,12 +274,11 @@ public class PosService(GCStockDbContext db, ICurrentUserContext currentUser, IA
                 ? lineProduct.Unit
                 : line.KitId.HasValue ? "un" : line.Unit;
 
-            // Lote escolhido: custo do lote (lucro real). Senão, custo médio do estoque NO MOMENTO da venda (a venda não
-            // altera o custo médio); kit = soma dos componentes.
             var chosenLot = line.StockBatchId.HasValue ? chosenLots[line.StockBatchId.Value] : null;
-            var unitCost = chosenLot is { UnitCost: > 0 }
-                ? chosenLot.UnitCost
-                : line.ProductId.HasValue && products.TryGetValue(line.ProductId.Value, out var costProduct)
+            // Custo médio do estoque NO MOMENTO da venda, mesmo com lote escolhido (o lote serve para validade e rastreio).
+            // Usar o custo do lote sem mexer no custo médio deixava o estoque que sobrou com o custo errado: o lucro
+            // somado de todas as vendas não fechava com o que foi pago nas compras. Kit = soma dos componentes.
+            var unitCost = line.ProductId.HasValue && products.TryGetValue(line.ProductId.Value, out var costProduct)
                 ? costProduct.CostPrice
                 : line.KitId.HasValue && kits.TryGetValue(line.KitId.Value, out var costKit)
                     ? costKit.Components.Sum(c => products.TryGetValue(c.ProductId, out var cp) ? c.Quantity * cp.CostPrice : 0m)

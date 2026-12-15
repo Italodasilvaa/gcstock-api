@@ -53,7 +53,7 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             SupplierSif = request.SupplierSif?.Trim() ?? string.Empty,
             ItemsCount = items.Count,
             TotalWeightKg = TotalWeightKg(items),
-            TotalAmount = items.Sum(i => i.Subtotal),
+            TotalAmount = items.Sum(ItemSubtotal),
             ShippingCost = request.ShippingCost ?? 0,
             PaymentCondition = request.PaymentCondition?.Trim() ?? string.Empty,
             PaymentStatus = "pendente",
@@ -148,6 +148,7 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         var oldCount = existing.ItemsCount;
         var oldTotal = existing.TotalAmount;
         var rebuildStock = itemsChanged || entryDateChanged;
+        var reversedProductIds = ProductIdsOf(existing.Items);
 
         var touchedProductIds = ProductIdsOf(existing.Items)
             .Concat(ProductIdsOf(newItems))
@@ -165,6 +166,8 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             await ReverseStockAsync(existing, existing.Items, products, "Edição da compra", ct);
             db.PurchaseItems.RemoveRange(existing.Items);
             await db.SaveChangesAsync(ct);
+            // Mesmo acerto do cancelamento: editar tem de dar o mesmo custo que cancelar e lançar de novo.
+            await RefreshProductsAfterReversalAsync(reversedProductIds.Where(products.ContainsKey).Select(id => products[id]), ct);
         }
 
         if (request.NfeNumber is not null) { Track("NF-e", existing.NfeNumber, request.NfeNumber.Trim()); existing.NfeNumber = request.NfeNumber.Trim(); }
@@ -188,7 +191,7 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             // Totais sempre derivados dos itens, para não divergirem do que foi somado ao estoque.
             existing.ItemsCount = newItems.Count;
             existing.TotalWeightKg = TotalWeightKg(newItems);
-            existing.TotalAmount = newItems.Sum(i => i.Subtotal);
+            existing.TotalAmount = newItems.Sum(ItemSubtotal);
             changes.Add($"Itens: {oldCount} item(ns) {oldTotal:C} → {existing.ItemsCount} item(ns) {existing.TotalAmount:C}");
 
             var rebuiltItems = newItems.Select(NewItem).ToList();
@@ -368,26 +371,33 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         ProductId = i.ProductId,
         Name = i.Name,
         Code = i.Code,
-        Quantity = i.Quantity,
+        Quantity = ItemQuantity(i),
         Unit = i.Unit,
-        UnitCost = i.UnitCost,
-        Subtotal = i.Subtotal,
+        UnitCost = ItemUnitCost(i),
+        Subtotal = ItemSubtotal(i),
         ExpiryDate = i.ExpiryDate,
         LotNumber = i.LotNumber,
         IsPerishable = i.IsPerishable,
     };
 
-    /// <summary>Os itens enviados são os mesmos já gravados? (ordem não importa)</summary>
+    // Quantidade, custo e subtotal com as mesmas casas das colunas (3, 4 e 2). O subtotal é sempre calculado aqui, nunca
+    // aceito da tela: 1,5 × 39,90 em ponto flutuante chega como 59,849999… e o total da compra ficava 1 centavo diferente.
+    private static decimal ItemQuantity(PurchaseItemDto i) => Math.Round(i.Quantity, 3, MidpointRounding.AwayFromZero);
+    private static decimal ItemUnitCost(PurchaseItemDto i) => Math.Round(i.UnitCost, 4, MidpointRounding.AwayFromZero);
+    internal static decimal ItemSubtotal(PurchaseItemDto i) =>
+        Math.Round(ItemQuantity(i) * ItemUnitCost(i), 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>Os itens enviados são os mesmos já gravados? (ordem não importa; o subtotal é derivado e não entra)</summary>
     private static bool SameItems(List<PurchaseItem> current, List<PurchaseItemDto> incoming)
     {
         if (current.Count != incoming.Count) return false;
 
         var a = current
-            .Select(i => (i.ProductId, i.Name, i.Code, i.Quantity, i.Unit, i.UnitCost, i.Subtotal, i.ExpiryDate, LotNumber: i.LotNumber ?? string.Empty, i.IsPerishable))
+            .Select(i => (i.ProductId, i.Name, i.Code, i.Quantity, i.Unit, i.UnitCost, i.ExpiryDate, LotNumber: i.LotNumber ?? string.Empty, i.IsPerishable))
             .OrderBy(x => x.ProductId).ThenBy(x => x.Name).ThenBy(x => x.LotNumber).ThenBy(x => x.Quantity).ThenBy(x => x.UnitCost)
             .ToList();
         var b = incoming
-            .Select(i => (i.ProductId, i.Name, i.Code, i.Quantity, i.Unit, i.UnitCost, i.Subtotal, i.ExpiryDate, LotNumber: i.LotNumber ?? string.Empty, i.IsPerishable))
+            .Select(i => (i.ProductId, i.Name, i.Code, Quantity: ItemQuantity(i), i.Unit, UnitCost: ItemUnitCost(i), i.ExpiryDate, LotNumber: i.LotNumber ?? string.Empty, i.IsPerishable))
             .OrderBy(x => x.ProductId).ThenBy(x => x.Name).ThenBy(x => x.LotNumber).ThenBy(x => x.Quantity).ThenBy(x => x.UnitCost)
             .ToList();
 
@@ -458,12 +468,18 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             }
         }
 
+        // Custo médio: sai a contribuição desta compra, por produto (dois itens do mesmo produto saem juntos).
+        foreach (var (productId, quantity) in received)
+        {
+            var value = items.Where(i => i.ProductId == productId).Sum(i => i.Quantity * i.UnitCost);
+            await RemoveFromAverageCostAsync(entry, products[productId], quantity, value, ct);
+        }
+
         var now = DateTime.UtcNow;
         foreach (var item in items)
         {
             if (!item.ProductId.HasValue || !products.TryGetValue(item.ProductId.Value, out var product)) continue;
 
-            RemoveFromAverageCost(product, item.Quantity, item.UnitCost);
             product.Stock = Math.Max(0, product.Stock - item.Quantity);
 
             db.StockMovements.Add(new StockMovement
@@ -633,16 +649,33 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
     }
 
     /// <summary>
-    /// Desfaz a contribuição de um item de compra (usado ao editar/trocar os itens de um pedido): tira a quantidade
-    /// e o valor daquele item da média do estoque atual. Se não sobra estoque, o custo atual fica até a próxima entrada.
+    /// Desfaz a contribuição de uma compra no custo médio (cancelar/editar): tira a quantidade e o valor dela da média do
+    /// estoque atual. Quando não sobra estoque, ou a conta dá zero/negativa (vendas no meio saíram pelo custo inflado da
+    /// compra errada), volta ao custo que o produto tinha antes desta compra, registrado no histórico de custo.
+    /// Antes o custo ficava o da compra cancelada (estoque zerado) ou ia a zero, e o preço por margem ficava errado.
     /// </summary>
-    private static void RemoveFromAverageCost(Product product, decimal quantity, decimal unitCost)
+    private async Task RemoveFromAverageCostAsync(
+        PurchaseEntry entry, Product product, decimal quantity, decimal value, CancellationToken ct)
     {
         var remaining = product.Stock - quantity;
-        if (product.Stock <= 0 || remaining <= 0) return;
+        if (remaining > 0.0005m)
+        {
+            var cost = (product.Stock * product.CostPrice - value) / remaining;
+            if (cost > 0)
+            {
+                product.CostPrice = CostHistory.Round(cost);
+                return;
+            }
+        }
 
-        var value = product.Stock * product.CostPrice - quantity * unitCost;
-        product.CostPrice = CostHistory.Round(Math.Max(0, value / remaining));
+        var before = await db.ProductCostHistories
+            .Where(h => h.CompanyId == currentUser.CompanyId && h.ProductId == product.Id && h.PurchaseEntryId == entry.Id
+                && (h.Source == "compra" || h.Source == "edicao_compra"))
+            .OrderBy(h => h.CreatedAt)
+            .Select(h => (decimal?)h.PreviousCost)
+            .FirstOrDefaultAsync(ct);
+        if (before is null) return; // a compra não mudou o custo: o atual já é o de antes
+        if (remaining <= 0.0005m || before.Value > 0) product.CostPrice = before.Value;
     }
 
     private async Task ApplyItemsToStockAsync(

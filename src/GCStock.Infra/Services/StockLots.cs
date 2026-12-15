@@ -19,7 +19,7 @@ internal static class StockLots
     /// Lote vencido nunca é consumido (não pode ser vendido). O que não estiver coberto por lotes não é registrado.
     /// </summary>
     public static async Task<List<(Guid LotId, decimal Qty)>> ConsumeAsync(
-        GCStockDbContext db, Guid companyId, Guid productId, decimal quantity, CancellationToken ct)
+        GCStockDbContext db, Guid companyId, Guid productId, decimal quantity, CancellationToken ct, bool includeExpired = false)
     {
         var taken = new List<(Guid LotId, decimal Qty)>();
         if (quantity <= 0) return taken;
@@ -31,7 +31,7 @@ internal static class StockLots
         var lots = db.StockBatches.Local
             .Where(b => b.CompanyId == companyId && b.ProductId == productId)
             .Union(fromDb)
-            .Where(b => b.AvailableKg > 0 && !ExpiryRules.IsExpired(b.ExpiryDate, today))
+            .Where(b => b.AvailableKg > 0 && (includeExpired || !ExpiryRules.IsExpired(b.ExpiryDate, today)))
             .OrderBy(b => b.ExpiryDate)
             .ThenBy(b => b.EntryDate)
             .ToList();

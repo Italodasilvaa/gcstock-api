@@ -35,6 +35,12 @@ public class EmployeeService(GCStockDbContext db, ICurrentUserContext currentUse
                 if (request.Active is not null) existing.Active = request.Active.Value;
                 if (request.Salary is not null) existing.Salary = request.Salary.Value;
                 if (permissions is not null) existing.Permissions = permissions;
+                if (request.HiredAt is { } hiredAt)
+                {
+                    ValidateDates(hiredAt, request.TerminatedAt);
+                    existing.HiredAt = hiredAt;
+                    existing.TerminatedAt = request.TerminatedAt;
+                }
 
                 await db.SaveChangesAsync(ct);
                 await audit.RecordAsync("editou", "Funcionário", existing.Name, null, ct);
@@ -42,8 +48,12 @@ public class EmployeeService(GCStockDbContext db, ICurrentUserContext currentUse
             }
         }
 
+        var hired = request.HiredAt ?? DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
+        ValidateDates(hired, request.TerminatedAt);
         var employee = new Employee
         {
+            HiredAt = hired,
+            TerminatedAt = request.TerminatedAt,
             CompanyId = currentUser.CompanyId,
             Name = request.Name,
             Email = request.Email,
@@ -108,6 +118,13 @@ public class EmployeeService(GCStockDbContext db, ICurrentUserContext currentUse
         return requested.Distinct().ToList();
     }
 
+    private static void ValidateDates(DateOnly hiredAt, DateOnly? terminatedAt)
+    {
+        if (terminatedAt is { } end && end < hiredAt)
+            throw new ArgumentException("A data de saída não pode ser antes da data de admissão.");
+    }
+
     private static EmployeeDto ToDto(Employee e) => new(
-        e.Id, e.CompanyId, e.Name, e.Email, e.Role, e.Active, DateOnly.FromDateTime(e.CreatedAt), e.Salary, e.Permissions);
+        e.Id, e.CompanyId, e.Name, e.Email, e.Role, e.Active, DateOnly.FromDateTime(e.CreatedAt), e.Salary, e.Permissions,
+        e.HiredAt, e.TerminatedAt);
 }
