@@ -12,12 +12,13 @@ public static class SalesEndpoints
 
         // Histórico de vendas do PDV, com itens, preços e forma de pagamento (inclui as canceladas). Cada operador vê só as
         // vendas que fez; o dono, o perfil Administrador e quem tem "Ver vendas de todos" veem as da empresa inteira.
-        group.MapGet("/", async (ISaleService service, ICurrentUserContext user, IPermissionChecker permissions, CancellationToken ct) =>
+        // Com ?de=&ate= (dias de Brasília) vêm todas as vendas do período; sem, as 1000 mais recentes.
+        group.MapGet("/", async (DateOnly? de, DateOnly? ate, ISaleService service, ICurrentUserContext user, IPermissionChecker permissions, CancellationToken ct) =>
         {
             var seesAll = user.IsOwner
                 || string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase)
                 || await permissions.HasAsync(Permissions.SalesViewAll, ct);
-            return Results.Ok(await service.GetAllAsync(seesAll ? null : user.UserName, ct));
+            return Results.Ok(await service.GetAllAsync(seesAll ? null : user.UserName, ct, de, ate));
         });
 
         // Cancelamento (estorno): devolve o estoque e desfaz o recebível. Exige a permissão "vendas.cancelar".

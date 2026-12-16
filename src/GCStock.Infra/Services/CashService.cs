@@ -107,8 +107,11 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
         var toReceive = await db.AccountsReceivables
             .Where(r => r.CompanyId == companyId && r.Status != "recebido")
             .SumAsync(r => (decimal?)r.NetAmount, ct) ?? 0m;
-        // Compras a prazo já saíram do caixa na entrada: não descontar de novo.
-        var toPay = payables.Where(p => p.Status != "pago" && p.Category != "compras").Sum(p => p.Amount);
+        // Tudo o que a loja ainda deve (igual ao painel). As compras a prazo já saíram do caixa na entrada: vão
+        // separadas em PurchasesUnpaid para a tela não descontar de novo do caixa.
+        var openPayables = payables.Where(p => p.Status != "pago").ToList();
+        var toPay = openPayables.Sum(p => p.Amount);
+        var purchasesUnpaid = openPayables.Where(p => p.Category == "compras").Sum(p => p.Amount);
         // Tudo o que foi lançado como investimento na loja (pago ou não), pelo valor de compra.
         var investments = payables.Where(p => IsInvestment(p.Category)).Sum(p => p.Amount);
 
@@ -116,7 +119,7 @@ public class CashService(GCStockDbContext db, ICurrentUserContext currentUser, I
             since, cash, toReceive, toPay, contributions,
             result.PurchasesTotal, result.NetRevenue, result.CostOfGoodsSold, result.GrossProfit, result.StockValue,
             result.GrossProfit - result.NetResult, result.NetResult,
-            investments);
+            investments, purchasesUnpaid);
     }
 
     private async Task<decimal> StockValueAsync(Guid companyId, CancellationToken ct) =>

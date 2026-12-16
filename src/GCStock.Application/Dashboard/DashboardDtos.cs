@@ -53,7 +53,9 @@ public record FinancialDashDto(
     decimal PayablesOpen,
     decimal PayablesOverdue,
     decimal ReceivablesOpen,
-    List<MonthPointDto> Evolution);
+    List<MonthPointDto> Evolution,
+    /// <summary>Parte de PayablesOpen que é de compras a prazo (já saiu do caixa na entrada).</summary>
+    decimal PayablesPurchases = 0m);
 
 public record StockAlertItemDto(Guid ProductId, string Name, string Unit, decimal Stock, decimal MinStock, int DaysRemaining, decimal Qty);
 
