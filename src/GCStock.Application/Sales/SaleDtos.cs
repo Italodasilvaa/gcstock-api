@@ -68,7 +68,9 @@ public record CancelSaleResult(SaleHistoryDto Sale, string? Notice);
 public interface ISaleService
 {
     /// <param name="soldBy">Só as vendas deste operador (nome de quem vendeu); null = todas da empresa.</param>
-    Task<List<SaleHistoryDto>> GetAllAsync(string? soldBy, CancellationToken ct);
+    /// <param name="from">Primeiro dia (Brasília). Com período, vêm todas as vendas dele; sem, as 1000 mais recentes.</param>
+    /// <param name="to">Último dia (Brasília), incluído.</param>
+    Task<List<SaleHistoryDto>> GetAllAsync(string? soldBy, CancellationToken ct, DateOnly? from = null, DateOnly? to = null);
 
     /// <summary>
     /// Cancela (estorna) uma venda: devolve o estoque dos itens, remove o título a receber gerado por ela e marca a

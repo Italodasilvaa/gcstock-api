@@ -13,16 +13,30 @@ public class SaleService(GCStockDbContext db, ICurrentUserContext currentUser, I
 {
     private static readonly CultureInfo PtBr = new("pt-BR");
 
-    public async Task<List<SaleHistoryDto>> GetAllAsync(string? soldBy, CancellationToken ct)
+    private static readonly TimeSpan BrazilOffset = TimeSpan.FromHours(-3);
+    private const int RecentLimit = 1000;
+
+    public async Task<List<SaleHistoryDto>> GetAllAsync(string? soldBy, CancellationToken ct, DateOnly? from = null, DateOnly? to = null)
     {
         var query = db.SaleRecords
             .Include(s => s.Items)
             .Where(s => s.CompanyId == currentUser.CompanyId);
         if (soldBy is not null) query = query.Where(s => s.SoldBy == soldBy);
-        var sales = await query
-            .OrderByDescending(s => s.Timestamp)
-            .Take(1000)
-            .ToListAsync(ct);
+        // Dias de Brasília convertidos para UTC (a venda é gravada em UTC).
+        if (from is { } f)
+        {
+            var fromUtc = DateTime.SpecifyKind(f.ToDateTime(TimeOnly.MinValue) - BrazilOffset, DateTimeKind.Utc);
+            query = query.Where(s => s.Timestamp >= fromUtc);
+        }
+        if (to is { } t)
+        {
+            var toUtc = DateTime.SpecifyKind(t.AddDays(1).ToDateTime(TimeOnly.MinValue) - BrazilOffset, DateTimeKind.Utc);
+            query = query.Where(s => s.Timestamp < toUtc);
+        }
+        query = query.OrderByDescending(s => s.Timestamp);
+        // Com período escolhido vêm todas as vendas dele (o total do período tem de fechar); sem período, só as recentes.
+        if (from is null && to is null) query = query.Take(RecentLimit);
+        var sales = await query.ToListAsync(ct);
 
         var saleIds = sales.Select(s => s.Id).ToList();
         var returns = await db.SaleReturns

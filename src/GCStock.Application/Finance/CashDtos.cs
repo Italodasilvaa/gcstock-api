@@ -82,7 +82,9 @@ public record CapitalOverviewDto(
     decimal StockValue,
     decimal OperatingCosts,
     decimal NetProfit,
-    decimal Investments);
+    decimal Investments,
+    /// <summary>Compras a prazo ainda não pagas ao fornecedor: já saíram do caixa na entrada e estão dentro de ToPay.</summary>
+    decimal PurchasesUnpaid = 0m);
 
 public interface ICashService
 {
