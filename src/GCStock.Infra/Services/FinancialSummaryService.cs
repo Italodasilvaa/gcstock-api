@@ -33,6 +33,7 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
         var toUtc = DateTime.SpecifyKind(to.AddDays(1).ToDateTime(TimeOnly.MinValue) - BrazilOffset, DateTimeKind.Utc);
 
         var lots = await db.StockBatches.Where(b => b.CompanyId == companyId).ToListAsync(ct);
+        var lotsById = lots.ToDictionary(l => l.Id);
 
         var sales = await db.SaleRecords
             .Include(s => s.Items).ThenInclude(i => i.Lots)
@@ -40,23 +41,39 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
             .ToListAsync(ct);
 
         // Receita e quantidade vendida por lote. A receita é a líquida da venda (já sem desconto e taxa), repartida
-        // pelos itens; kits ficam de fora (o preço do kit não se reparte por lote de componente).
+        // pelos itens e depois pelos lotes de onde cada item saiu. Kit entra pelos lotes dos componentes.
         var soldQty = new Dictionary<Guid, decimal>();
         var revenue = new Dictionary<Guid, decimal>();
         var estimatedCost = new Dictionary<Guid, decimal>();
+        void Add(Dictionary<Guid, decimal> target, Dictionary<Guid, decimal> values, decimal sign)
+        {
+            foreach (var (lotId, value) in values) target[lotId] = target.GetValueOrDefault(lotId) + sign * value;
+        }
         foreach (var sale in sales)
         {
-            var itemsSubtotal = sale.Items.Sum(i => i.Subtotal);
-            var netFactor = itemsSubtotal > 0 ? sale.NetAmount / itemsSubtotal : 1m;
-            foreach (var item in sale.Items.Where(i => i.ProductId.HasValue && i.Qty > 0))
+            var itemRevenue = ProfitShares.NetRevenueByItem(sale);
+            foreach (var item in sale.Items.Where(i => i.Qty > 0 && i.Lots.Count > 0))
             {
                 foreach (var consumed in item.Lots)
                 {
                     soldQty[consumed.StockBatchId] = soldQty.GetValueOrDefault(consumed.StockBatchId) + consumed.Qty;
-                    revenue[consumed.StockBatchId] = revenue.GetValueOrDefault(consumed.StockBatchId) + consumed.Qty * item.UnitPrice * netFactor;
-                    estimatedCost[consumed.StockBatchId] = estimatedCost.GetValueOrDefault(consumed.StockBatchId) + consumed.Qty * item.UnitCost;
                 }
+                Add(revenue, ProfitShares.ByLot(item, itemRevenue[item.Id], lotsById), 1);
+                Add(estimatedCost, ProfitShares.ByLot(item, item.TotalCost, lotsById), 1);
             }
+        }
+
+        // Devoluções do período saem do lote de onde o item tinha saído, na proporção devolvida.
+        foreach (var line in await ProfitShares.ReturnedLinesAsync(db, companyId, from, to, ct))
+        {
+            if (line.Item.Qty <= 0 || line.Item.Lots.Count == 0) continue;
+            var fraction = Math.Min(1m, line.Qty / line.Item.Qty);
+            foreach (var consumed in line.Item.Lots)
+            {
+                soldQty[consumed.StockBatchId] = soldQty.GetValueOrDefault(consumed.StockBatchId) - consumed.Qty * fraction;
+            }
+            Add(revenue, ProfitShares.ByLot(line.Item, line.NetRevenue, lotsById), -1);
+            Add(estimatedCost, ProfitShares.ByLot(line.Item, line.Cost, lotsById), -1);
         }
 
         var lossLots = await db.StockLossLots
@@ -69,7 +86,8 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
         var result = new List<LotProfitDto>();
         foreach (var lot in lots)
         {
-            var sold = soldQty.GetValueOrDefault(lot.Id);
+            // Devolução em parte reparte a quantidade pelos lotes em frações: arredonda ao grama como o resto do estoque.
+            var sold = Math.Round(soldQty.GetValueOrDefault(lot.Id), 3, MidpointRounding.AwayFromZero);
             var lost = lostQty.GetValueOrDefault(lot.Id);
             if (sold == 0 && lost == 0 && lot.AvailableKg <= 0) continue;
 
@@ -109,6 +127,7 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
         var returns = await db.SaleReturns
             .Where(r => r.CompanyId == companyId && r.Date >= from && r.Date <= to)
             .ToListAsync(ct);
+        var returnedLines = await ProfitShares.ReturnedLinesAsync(db, companyId, from, to, ct);
 
         var grossRevenue = completed.Sum(s => s.Total) - returns.Sum(r => r.RefundAmount);
         var fees = completed.Sum(s => s.FeeAmount);
@@ -165,20 +184,28 @@ public class FinancialSummaryService(GCStockDbContext db, ICurrentUserContext cu
             .Where(p => p.CompanyId == companyId && p.Stock > 0)
             .SumAsync(p => (decimal?)(p.Stock * p.CostPrice), ct) ?? 0m;
 
-        // ---------- Lucro por produto (itens com preço conhecido)
-        var productProfits = completed
-            .SelectMany(s => s.Items)
-            .Where(i => i.PriceKnown)
-            .GroupBy(i => (Key: i.ProductId ?? i.KitId ?? Guid.Empty, i.Name))
+        // ---------- Lucro por produto: mesma base do lucro bruto (receita líquida, sem desconto e taxa do cartão, menos
+        // as devoluções do período). Somando todos os produtos dá exatamente o lucro bruto.
+        var productLines = completed
+            .SelectMany(s =>
+            {
+                var itemRevenue = ProfitShares.NetRevenueByItem(s);
+                return s.Items.Select(i => (Item: i, i.Qty, Revenue: itemRevenue[i.Id], Cost: i.TotalCost));
+            })
+            .Concat(returnedLines.Select(l => (l.Item, Qty: -l.Qty, Revenue: -l.NetRevenue, Cost: -l.Cost)))
+            .ToList();
+        var productProfits = productLines
+            .GroupBy(l => (Key: l.Item.ProductId ?? l.Item.KitId ?? Guid.Empty, l.Item.Name))
             .Select(g =>
             {
-                var revenue = g.Sum(i => i.Subtotal);
-                var cost = g.Sum(i => i.TotalCost);
+                var revenue = g.Sum(l => l.Revenue);
+                var cost = g.Sum(l => l.Cost);
                 return new ProductProfitDto(
-                    g.Key.Name, g.First().Unit, g.Sum(i => i.Qty), revenue, cost, revenue - cost,
+                    g.Key.Name, g.First().Item.Unit, g.Sum(l => l.Qty), revenue, cost, revenue - cost,
                     revenue > 0 ? Math.Round((revenue - cost) / revenue * 100, 1) : 0,
-                    g.Any(i => i.CostEstimated));
+                    g.Any(l => l.Item.CostEstimated));
             })
+            .Where(p => p.Qty != 0 || p.Revenue != 0 || p.Cost != 0)
             .OrderByDescending(x => x.Profit)
             .ToList();
 

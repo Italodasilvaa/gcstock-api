@@ -104,6 +104,8 @@ public class ReceivableService(GCStockDbContext db, ICurrentUserContext currentU
     {
         var item = await db.AccountsReceivables.FirstOrDefaultAsync(r => r.Id == id && r.CompanyId == currentUser.CompanyId, ct);
         if (item is null) return null;
+        // Baixa repetida não muda a data do recebimento já feito.
+        if (item.Status == "recebido") return ToDto(item);
 
         item.Status = "recebido";
         item.DueLabel = "Recebido / Conciliado";
@@ -114,7 +116,11 @@ public class ReceivableService(GCStockDbContext db, ICurrentUserContext currentU
         return ToDto(item);
     }
 
-    private static AccountsReceivableDto ToDto(AccountsReceivable r) => new(
-        r.Id, r.ClientOrOrigin, r.SubCategory, r.Reference, r.DueDate, r.DueLabel, r.GrossAmount, r.FeeRetention,
-        r.NetAmount, r.Status, r.Type, r.PaymentModeDesc, r.ReceivedDate);
+    private static AccountsReceivableDto ToDto(AccountsReceivable r)
+    {
+        var (status, label) = DateLabelHelper.OpenStatusFor(r.Status, r.DueLabel, r.DueDate);
+        return new(
+            r.Id, r.ClientOrOrigin, r.SubCategory, r.Reference, r.DueDate, label, r.GrossAmount, r.FeeRetention,
+            r.NetAmount, status, r.Type, r.PaymentModeDesc, r.ReceivedDate);
+    }
 }

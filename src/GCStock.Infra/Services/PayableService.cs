@@ -124,6 +124,8 @@ public class PayableService(GCStockDbContext db, ICurrentUserContext currentUser
     {
         var item = await db.AccountsPayables.FirstOrDefaultAsync(p => p.Id == id && p.CompanyId == currentUser.CompanyId, ct);
         if (item is null) return null;
+        // Baixa repetida (clique duplo ou duas telas abertas) não muda a data do pagamento já feito.
+        if (item.Status == "pago") return ToDto(item);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
         item.Status = "pago";
@@ -131,11 +133,14 @@ public class PayableService(GCStockDbContext db, ICurrentUserContext currentUser
         item.DueLabel = $"Pago em {today:dd/MM/yyyy}";
         item.ReceiptAttached = true;
 
+        // Compra parcelada só fica paga quando a última parcela em aberto é baixada.
         if (item.PurchaseEntryId.HasValue)
         {
+            var otherOpen = await db.AccountsPayables.AnyAsync(
+                p => p.PurchaseEntryId == item.PurchaseEntryId && p.CompanyId == currentUser.CompanyId && p.Id != item.Id && p.Status != "pago", ct);
             var purchase = await db.PurchaseEntries
                 .FirstOrDefaultAsync(p => p.Id == item.PurchaseEntryId && p.CompanyId == currentUser.CompanyId, ct);
-            if (purchase is not null) purchase.PaymentStatus = "pago";
+            if (purchase is not null && !otherOpen) purchase.PaymentStatus = "pago";
         }
 
         await db.SaveChangesAsync(ct);
@@ -143,7 +148,11 @@ public class PayableService(GCStockDbContext db, ICurrentUserContext currentUser
         return ToDto(item);
     }
 
-    private static AccountsPayableDto ToDto(AccountsPayable p) => new(
-        p.Id, p.Supplier, p.Description, p.NfeReference, p.IssueDate, p.DueDate, p.DueLabel, p.Amount,
-        p.PaymentMethod, p.Origin, p.Status, p.PaidDate, p.ReceiptAttached, p.Category);
+    private static AccountsPayableDto ToDto(AccountsPayable p)
+    {
+        var (status, label) = DateLabelHelper.OpenStatusFor(p.Status, p.DueLabel, p.DueDate);
+        return new(
+            p.Id, p.Supplier, p.Description, p.NfeReference, p.IssueDate, p.DueDate, label, p.Amount,
+            p.PaymentMethod, p.Origin, status, p.PaidDate, p.ReceiptAttached, p.Category);
+    }
 }

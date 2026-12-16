@@ -67,8 +67,9 @@ public class CalculationAuditTests(PostgresFixture fixture) : IClassFixture<Post
         new(world.Product.Name, world.Product.Code, quantity, "kg", unitCost, subtotal ?? quantity * unitCost,
             Today.AddDays(expiryDays), lot, true, null, world.Product.Id);
 
-    private static SavePurchaseRequest Request(string nfe, List<PurchaseItemDto> items, string mode = "a_prazo", decimal shipping = 0) =>
-        new(nfe, "1", Today, "Fornecedor", null, null, null, null, null, null, shipping, "30 dias", mode, items);
+    private static SavePurchaseRequest Request(
+        string nfe, List<PurchaseItemDto> items, string mode = "a_prazo", decimal shipping = 0, string condition = "30 dias") =>
+        new(nfe, "1", Today, "Fornecedor", null, null, null, null, null, null, shipping, condition, mode, items);
 
     private async Task<PurchaseEntryDto> BuyAsync(World world, decimal quantity, decimal unitCost, string nfe, int expiryDays = 60)
     {
@@ -343,5 +344,141 @@ public class CalculationAuditTests(PostgresFixture fixture) : IClassFixture<Post
         var summary = await new FinancialSummaryService(check, world.User).GetAsync(Today, Today, CancellationToken.None);
         Assert.Equal(150m, summary.OperatingExpenses);
         Assert.Equal(-150m - summary.Payroll, summary.NetResult);
+    }
+
+    // ---------------------------------------------------------------- Grupo 2: telas que não batiam
+
+    [Theory]
+    [InlineData("à vista", new[] { 0 })]
+    [InlineData("Boleto 28 dias", new[] { 28 })]
+    [InlineData("30/60/90", new[] { 30, 60, 90 })]
+    [InlineData("28/35/42 dias", new[] { 28, 35, 42 })]
+    [InlineData("3x", new[] { 30, 60, 90 })]
+    [InlineData("2 vezes no boleto", new[] { 30, 60 })]
+    [InlineData("", new[] { 30 })]
+    [InlineData("a combinar", new[] { 30 })]
+    public void Condicao_de_pagamento_vira_um_vencimento_por_parcela(string condition, int[] expected) =>
+        Assert.Equal(expected, PurchaseService.PaymentSchedule(condition));
+
+    [DockerFact]
+    public async Task Compra_30_60_90_gera_tres_parcelas_e_so_fica_paga_na_ultima_baixa()
+    {
+        var world = await SeedAsync();
+        PurchaseEntryDto saved;
+        await using (var db = fixture.CreateContext())
+        {
+            // 10 kg × 10,00 + frete 0,01 = 100,01: 33,33 + 33,33 + 33,35.
+            saved = await Purchases(db, world.User).SaveAsync(
+                Request("8001", [Item(world, 10m, 10m, "A")], shipping: 0.01m, condition: "30/60/90"), CancellationToken.None);
+        }
+
+        List<AccountsPayable> parcels;
+        await using (var db = fixture.CreateContext())
+        {
+            parcels = await db.AccountsPayables.Where(p => p.PurchaseEntryId == saved.Id).OrderBy(p => p.DueDate).ToListAsync();
+        }
+        Assert.Equal(new[] { Today.AddDays(30), Today.AddDays(60), Today.AddDays(90) }, parcels.Select(p => p.DueDate));
+        Assert.Equal(new[] { 33.33m, 33.33m, 33.35m }, parcels.Select(p => p.Amount));
+        Assert.EndsWith("parcela 1/3", parcels[0].Description);
+
+        for (var i = 0; i < parcels.Count; i++)
+        {
+            await using (var db = fixture.CreateContext())
+            {
+                await new PayableService(db, world.User, new AuditRecorder(db, world.User))
+                    .SettleAsync(parcels[i].Id, new GCStock.Application.Finance.SettlePayableRequest("Caixa", "pix"), CancellationToken.None);
+            }
+            await using var check = fixture.CreateContext();
+            var status = await check.PurchaseEntries.Where(p => p.Id == saved.Id).Select(p => p.PaymentStatus).SingleAsync();
+            Assert.Equal(i == parcels.Count - 1 ? "pago" : "pendente", status);
+        }
+    }
+
+    [DockerFact]
+    public async Task Conta_em_aberto_com_vencimento_passado_aparece_como_vencida()
+    {
+        var world = await SeedAsync();
+        await using (var db = fixture.CreateContext())
+        {
+            // Status gravado na criação ("a_vencer") e nunca mais atualizado: antes o "Vencido" do Financeiro ficava zerado.
+            db.AccountsPayables.Add(new AccountsPayable
+            {
+                CompanyId = world.User.CompanyId, Supplier = "Luz", Description = "Conta de luz", Amount = 300,
+                IssueDate = Today.AddDays(-40), DueDate = Today.AddDays(-5), DueLabel = "Em 25 dias", Status = "a_vencer", Category = "outros",
+            });
+            db.AccountsReceivables.Add(new AccountsReceivable
+            {
+                CompanyId = world.User.CompanyId, ClientOrOrigin = "Cliente", Reference = "Ped #1", GrossAmount = 80, NetAmount = 80,
+                DueDate = Today.AddDays(-1), DueLabel = "Amanhã", Status = "a_vencer",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var check = fixture.CreateContext();
+        var payable = Assert.Single(await new PayableService(check, world.User, new AuditRecorder(check, world.User)).GetAllAsync(CancellationToken.None));
+        Assert.Equal("vencido", payable.Status);
+        Assert.Equal("Vencido há 5 dias", payable.DueLabel);
+        var receivable = Assert.Single(await new ReceivableService(check, world.User, new AuditRecorder(check, world.User)).GetAllAsync(CancellationToken.None));
+        Assert.Equal("vencido", receivable.Status);
+    }
+
+    [DockerFact]
+    public async Task Lucro_por_produto_e_por_lote_somam_o_lucro_bruto_com_desconto_e_devolucao()
+    {
+        var world = await SeedAsync();
+        await BuyAsync(world, 5m, 30m, "8101", expiryDays: 10);
+        await BuyAsync(world, 5m, 40m, "8102", expiryDays: 90);
+
+        // 7 kg × 59,90 = 419,30 − desconto 19,30 = 400,00: sai 5 kg do lote 8101 e 2 kg do 8102.
+        FinalizeSaleResult sale;
+        await using (var db = fixture.CreateContext())
+        {
+            var request = new FinalizeSaleRequest(
+                400.00m, "dinheiro", null, null, null, null, 0m, 400.00m,
+                [new PosSaleItem(world.Product.Name, 7m, "kg", 59.90m, ProductId: world.Product.Id)], Discount: 19.30m);
+            sale = await new PosService(db, world.User, new AuditRecorder(db, world.User), new AllowAllPermissions())
+                .FinalizeSaleAsync(request, CancellationToken.None);
+        }
+        await using (var db = fixture.CreateContext())
+        {
+            var itemId = await db.SaleItems.Where(i => i.SaleRecord!.SaleId == sale.SaleId).Select(i => i.Id).SingleAsync();
+            await new SaleService(db, world.User, new AuditRecorder(db, world.User)).ReturnItemsAsync(
+                sale.SaleId, new ReturnSaleRequest("osso demais", [new ReturnSaleLine(itemId, 1m, true)], null), CancellationToken.None);
+        }
+
+        await using var check = fixture.CreateContext();
+        var service = new FinancialSummaryService(check, world.User);
+        var summary = await service.GetAsync(Today, Today, CancellationToken.None);
+        var product = Assert.Single(summary.ProductProfits);
+        Assert.Equal(summary.NetRevenue, product.Revenue);
+        Assert.Equal(summary.CostOfGoodsSold, product.Cost);
+        Assert.Equal(summary.GrossProfit, product.Profit);
+        Assert.Equal(6m, product.Qty);
+
+        var lots = await service.GetLotProfitsAsync(Today, Today, CancellationToken.None);
+        Assert.Equal(summary.NetRevenue, lots.Sum(l => l.Revenue));
+        Assert.Equal(6m, lots.Sum(l => l.QtySold));
+    }
+
+    [DockerFact]
+    public async Task Historico_com_periodo_traz_so_as_vendas_do_periodo()
+    {
+        var world = await SeedAsync(stock: 10, cost: 20);
+        var sale = await SellAsync(world, 1m);
+        await using (var db = fixture.CreateContext())
+        {
+            // Venda de 40 dias atrás.
+            var old = await db.SaleRecords.SingleAsync(s => s.SaleId == sale.SaleId);
+            old.Timestamp = old.Timestamp.AddDays(-40);
+            await db.SaveChangesAsync();
+        }
+        await SellAsync(world, 1m);
+
+        await using var check = fixture.CreateContext();
+        var service = new SaleService(check, world.User, new AuditRecorder(check, world.User));
+        Assert.Equal(2, (await service.GetAllAsync(null, CancellationToken.None)).Count);
+        var today = Assert.Single(await service.GetAllAsync(null, CancellationToken.None, Today, Today));
+        Assert.NotEqual(sale.SaleId, today.SaleId);
+        Assert.Single(await service.GetAllAsync(null, CancellationToken.None, Today.AddDays(-45), Today.AddDays(-30)));
     }
 }

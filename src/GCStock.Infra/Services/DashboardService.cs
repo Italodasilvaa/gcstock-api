@@ -141,7 +141,8 @@ public class DashboardService(
 
         return new FinancialDashDto(
             from, to,
-            summary.GrossRevenue,
+            // Receita líquida (sem desconto, taxa do cartão e devoluções): Receita − Custos = Lucro bruto, como na DRE.
+            summary.NetRevenue,
             summary.CostOfGoodsSold,
             summary.GrossProfit,
             summary.GrossMarginPercent,
@@ -151,7 +152,8 @@ public class DashboardService(
             cashSummary.ToPay,
             cashSummary.OverduePayable,
             cashSummary.ToReceive,
-            monthly.Select(m => new MonthPointDto(m.Month, m.NetRevenue, m.NetResult)).ToList());
+            monthly.Select(m => new MonthPointDto(m.Month, m.NetRevenue, m.NetResult)).ToList(),
+            cashSummary.PurchasesUnpaid);
     }
 
     // ---------------------------------------------------------------- Estoque

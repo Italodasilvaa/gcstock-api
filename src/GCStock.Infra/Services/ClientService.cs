@@ -100,6 +100,12 @@ public class ClientService(GCStockDbContext db, ICurrentUserContext currentUser,
 
     public async Task<ClientPaymentResultDto?> RegisterPaymentAsync(Guid id, RegisterClientPaymentRequest request, CancellationToken ct)
     {
+        // Transação + trava do cliente: dois envios ao mesmo tempo (clique duplo) não abatem a mesma dívida duas vezes;
+        // o segundo espera o primeiro e já vê os títulos baixados.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM \"Clients\" WHERE \"Id\" = {id} AND \"CompanyId\" = {currentUser.CompanyId} FOR UPDATE", ct);
+
         var client = await db.Clients.FirstOrDefaultAsync(c => c.Id == id && c.CompanyId == currentUser.CompanyId, ct);
         if (client is null) return null;
 
@@ -167,6 +173,7 @@ public class ClientService(GCStockDbContext db, ICurrentUserContext currentUser,
         await audit.RecordAsync(
             "recebeu", "Cliente", client.Name,
             $"Pagamento de {applied.ToString("C", PtBr)} em {paymentDate:dd/MM/yyyy}" + (method.Length > 0 ? $" ({method})" : ""), ct);
+        await transaction.CommitAsync(ct);
 
         var stats = await BuildStatsAsync([id], ct);
         var dto = ToDto(client, stats.GetValueOrDefault(id));

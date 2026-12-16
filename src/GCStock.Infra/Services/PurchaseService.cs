@@ -4,6 +4,7 @@ using GCStock.Application.Abstractions;
 using GCStock.Application.Common;
 using GCStock.Application.Purchasing;
 using GCStock.Domain.Entities;
+using GCStock.Domain.Services;
 using GCStock.Infra.Database;
 using Microsoft.EntityFrameworkCore;
 
@@ -62,20 +63,11 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         };
         db.PurchaseEntries.Add(saved);
 
-        // Também cria automaticamente um título em Contas a Pagar (Módulo Compras).
-        var payable = new AccountsPayable
-        {
-            PurchaseEntryId = saved.Id,
-            CompanyId = currentUser.CompanyId,
-            Origin = "Módulo Compras",
-            Status = "a_vencer",
-            Category = "compras",
-        };
-        SyncPayable(saved, payable);
-        db.AccountsPayables.Add(payable);
+        // Também cria automaticamente os títulos em Contas a Pagar (Módulo Compras): um por parcela da condição.
+        var payables = SyncPayables(saved, []);
 
         // Pix / Dinheiro / Cartão são pagos no ato: a compra e o título já nascem quitados.
-        if (IsPaidOnEntry(saved.PaymentMode)) MarkAsPaid(saved, payable);
+        if (IsPaidOnEntry(saved.PaymentMode)) MarkAsPaid(saved, payables);
 
         var saveProductIds = ProductIdsOf(items);
         var saveProducts = saveProductIds.Count > 0
@@ -125,9 +117,13 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             || (request.PaymentMode is not null && request.PaymentMode != existing.PaymentMode)
             || (request.PaymentCondition is not null && request.PaymentCondition.Trim() != existing.PaymentCondition);
 
-        // Compra paga: só os dados cadastrais (fornecedor, nota) podem mudar. Itens, valores, pagamento e data de
-        // entrada já viraram estoque, custo e caixa; para mudá-los, cancela-se a compra e lança-se outra.
-        if (existing.PaymentStatus == "pago" && (itemsChanged || termsChanged))
+        var payables = await db.AccountsPayables
+            .Where(p => p.PurchaseEntryId == existing.Id && p.CompanyId == currentUser.CompanyId)
+            .ToListAsync(ct);
+
+        // Compra paga (ou com parcela paga): só os dados cadastrais (fornecedor, nota) podem mudar. Itens, valores,
+        // pagamento e data de entrada já viraram estoque, custo e caixa; para mudá-los, cancela-se a compra e lança-se outra.
+        if ((existing.PaymentStatus == "pago" || payables.Any(p => p.Status == "pago")) && (itemsChanged || termsChanged))
         {
             throw new InvalidOperationException(
                 "Compra já paga: itens, quantidades, custos, frete, pagamento e data de entrada não podem ser alterados. " +
@@ -201,14 +197,12 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
             db.PurchaseItems.AddRange(rebuiltItems);
         }
 
-        // A conta a pagar acompanha a compra editada (valor, fornecedor, NF-e, emissão e vencimento).
-        var payable = await db.AccountsPayables
-            .FirstOrDefaultAsync(p => p.PurchaseEntryId == existing.Id && p.CompanyId == currentUser.CompanyId, ct);
-        if (payable is not null) SyncPayable(existing, payable);
+        // As contas a pagar acompanham a compra editada (valor, parcelas, fornecedor, NF-e, emissão e vencimentos).
+        payables = SyncPayables(existing, payables);
 
         if (IsPaidOnEntry(existing.PaymentMode) && existing.PaymentStatus != "pago")
         {
-            MarkAsPaid(existing, payable);
+            MarkAsPaid(existing, payables);
         }
 
         if (rebuildStock)
@@ -263,6 +257,13 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
         await ReverseStockAsync(existing, existing.Items, products, $"Cancelamento: {cleanReason}", ct);
 
         var wasPaid = existing.PaymentStatus == "pago";
+        if (!wasPaid && await db.AccountsPayables.AnyAsync(
+                p => p.PurchaseEntryId == existing.Id && p.CompanyId == currentUser.CompanyId && p.Status == "pago", ct))
+        {
+            throw new InvalidOperationException(
+                "Esta compra tem parcela paga e parcela em aberto. Para cancelar, dê baixa nas parcelas em aberto em " +
+                "Contas a Pagar e depois registre a devolução do fornecedor.");
+        }
         existing.IsDeleted = true;
         existing.CancelledAt = DateTime.UtcNow;
         existing.CancelledBy = currentUser.UserName;
@@ -538,49 +539,107 @@ public class PurchaseService(GCStockDbContext db, ICurrentUserContext currentUse
     private static bool IsPaidOnEntry(string paymentMode) => paymentMode is "pix" or "dinheiro" or "cartao";
 
     /// <summary>Pix/Dinheiro/Cartão: pago no dia da entrada da mercadoria.</summary>
-    private static void MarkAsPaid(PurchaseEntry purchase, AccountsPayable? payable)
+    private static void MarkAsPaid(PurchaseEntry purchase, List<AccountsPayable> payables)
     {
         purchase.PaymentStatus = "pago";
-        if (payable is null || payable.Status == "pago") return;
-
-        payable.Status = "pago";
-        payable.PaidDate = purchase.EntryDate;
-        payable.DueDate = purchase.EntryDate;
-        payable.DueLabel = $"Pago em {purchase.EntryDate:dd/MM/yyyy}";
+        foreach (var payable in payables.Where(p => p.Status != "pago"))
+        {
+            payable.Status = "pago";
+            payable.PaidDate = purchase.EntryDate;
+            payable.DueDate = purchase.EntryDate;
+            payable.DueLabel = $"Pago em {purchase.EntryDate:dd/MM/yyyy}";
+        }
     }
 
-    /// <summary>Copia para a conta a pagar os dados da compra. Vencimento = data da entrada + prazo da condição de pagamento.</summary>
-    private static void SyncPayable(PurchaseEntry purchase, AccountsPayable payable)
+    /// <summary>
+    /// Contas a pagar da compra: uma por parcela da condição de pagamento (paga na entrada: uma só). Valor = itens +
+    /// frete dividido pelas parcelas (a diferença de centavos vai para a última); vencimento = entrada + prazo da parcela.
+    /// Com parcela já paga, valores e vencimentos ficam (a edição que os mudaria é recusada antes): só os dados da nota
+    /// acompanham. Devolve a lista atual (pode ter sido refeita).
+    /// </summary>
+    private List<AccountsPayable> SyncPayables(PurchaseEntry purchase, List<AccountsPayable> payables)
+    {
+        var ordered = payables.OrderBy(p => p.DueDate).ThenBy(p => p.Id).ToList();
+        if (ordered.Any(p => p.Status == "pago"))
+        {
+            for (var i = 0; i < ordered.Count; i++) SyncPayableInfo(purchase, ordered[i], i + 1, ordered.Count);
+            return ordered;
+        }
+
+        var days = IsPaidOnEntry(purchase.PaymentMode) ? [0] : PaymentSchedule(purchase.PaymentCondition);
+        if (ordered.Count != days.Count)
+        {
+            db.AccountsPayables.RemoveRange(ordered);
+            ordered = [.. days.Select(_ => new AccountsPayable
+            {
+                PurchaseEntryId = purchase.Id,
+                CompanyId = currentUser.CompanyId,
+                Origin = "Módulo Compras",
+                Status = "a_vencer",
+                Category = "compras",
+            })];
+            db.AccountsPayables.AddRange(ordered);
+        }
+
+        // O frete faz parte do valor da compra (o custo dos produtos continua só com os itens).
+        var amounts = SalePricing.SplitInstallments(purchase.TotalAmount + purchase.ShippingCost, days.Count);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3));
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var payable = ordered[i];
+            SyncPayableInfo(purchase, payable, i + 1, ordered.Count);
+            payable.Amount = amounts[i];
+            payable.DueDate = purchase.EntryDate.AddDays(days[i]);
+            payable.DueLabel = DateLabelHelper.DueLabelFor(payable.DueDate);
+            payable.Status = payable.DueDate < today ? "vencido" : "a_vencer";
+        }
+        return ordered;
+    }
+
+    private static void SyncPayableInfo(PurchaseEntry purchase, AccountsPayable payable, int number, int count)
     {
         var nfeLabel = string.IsNullOrEmpty(purchase.NfeNumber) ? purchase.OrderCode : $"NF-e {purchase.NfeNumber}";
         payable.Supplier = purchase.SupplierName;
         payable.Description = $"Entrada {nfeLabel} ({purchase.ItemsCount} {(purchase.ItemsCount == 1 ? "item" : "itens")})"
-            + (purchase.ShippingCost > 0 ? " + frete" : "");
+            + (purchase.ShippingCost > 0 ? " + frete" : "")
+            + (count > 1 ? $" — parcela {number}/{count}" : "");
         payable.NfeReference = purchase.NfeNumber;
         payable.IssueDate = purchase.EntryDate;
-        // O frete faz parte do valor da compra (o custo dos produtos continua só com os itens).
-        payable.Amount = purchase.TotalAmount + purchase.ShippingCost;
         payable.PaymentMethod = purchase.PaymentCondition;
-
-        if (payable.Status == "pago") return;
-        var dueDate = purchase.EntryDate.AddDays(PaymentTermDays(purchase.PaymentCondition));
-        payable.DueDate = dueDate;
-        payable.DueLabel = DateLabelHelper.DueLabelFor(dueDate);
-        payable.Status = dueDate < DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-3)) ? "vencido" : "a_vencer";
     }
 
-    /// <summary>Prazo em dias a partir da condição digitada: "à vista" = 0; "Boleto 28 dias" = 28; "30/60/90" = 30 (1ª parcela); sem número = 30.</summary>
-    internal static int PaymentTermDays(string? condition)
+    /// <summary>
+    /// Vencimentos (dias depois da entrada) lidos da condição digitada: "à vista" = [0]; "Boleto 28 dias" = [28];
+    /// "30/60/90" = [30, 60, 90]; "3x" (ou "3 vezes", "3 parcelas") = [30, 60, 90]; sem número = [30].
+    /// </summary>
+    public static List<int> PaymentSchedule(string? condition)
     {
-        if (string.IsNullOrWhiteSpace(condition)) return DefaultPaymentTermDays;
+        if (string.IsNullOrWhiteSpace(condition)) return [DefaultPaymentTermDays];
         var normalized = condition.ToLowerInvariant().Replace("à", "a");
-        if (normalized.Contains("a vista") || normalized.Contains("avista")) return 0;
+        if (normalized.Contains("a vista") || normalized.Contains("avista")) return [0];
 
-        var match = Regex.Match(normalized, @"\d+");
-        return match.Success && int.TryParse(match.Value, out var days) && days <= 365 ? days : DefaultPaymentTermDays;
+        // "3x", "3 x", "3 vezes", "3 parcelas": parcelas mensais a partir de 30 dias.
+        var times = Regex.Match(normalized, @"(\d+)\s*(x|vezes|parcelas?)(?![a-z])");
+        if (times.Success && int.TryParse(times.Groups[1].Value, out var count) && count is >= 1 and <= MaxInstallments)
+        {
+            return [.. Enumerable.Range(1, count).Select(n => n * DefaultPaymentTermDays)];
+        }
+
+        // "30/60/90", "28/35/42 dias": um vencimento por número.
+        var numbers = Regex.Matches(normalized, @"\d+")
+            .Select(m => int.TryParse(m.Value, out var d) ? d : -1)
+            .Where(d => d is >= 0 and <= 365)
+            .ToList();
+        if (numbers.Count == 0) return [DefaultPaymentTermDays];
+        if (normalized.Contains('/') && numbers.Count > 1)
+        {
+            return [.. numbers.Distinct().Order().Take(MaxInstallments)];
+        }
+        return [numbers[0]];
     }
 
     private const int DefaultPaymentTermDays = 30;
+    private const int MaxInstallments = 24;
 
     private static decimal TotalWeightKg(List<PurchaseItemDto> items) =>
         items.Where(i => string.Equals(i.Unit, "kg", StringComparison.OrdinalIgnoreCase)).Sum(i => i.Quantity);
